@@ -1,3 +1,5 @@
+export const offlineLimit = 64 * 1024 * 1024;
+
 // Only the offline migration supplies this projection. Leave the source
 // event untouched. An explicit but unknown session must still fail closed.
 export function historicalClaims(payload) {

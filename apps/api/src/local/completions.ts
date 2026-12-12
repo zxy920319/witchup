@@ -1,11 +1,11 @@
 import {assessmentFor,assertOwnerAcceptance,evidenceSignature} from './ticket-assessment.ts';
-import {verifiedIntegration,lastIntegration} from './git-integration.ts';
+import {verifiedIntegration} from './git-integration.ts';
 import {completionView} from './delivery-view.ts';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Store} from './store.ts';
 import type {Card,registerHierarchy} from './hierarchy.ts';
-import type {registerContext} from './context.ts';
+import {closureContext,type registerContext} from './context.ts';
 import type {registerExecutions} from './executions.ts';
 import {agentActor} from './agents.ts';
 import {command,CommandError,auditIdentity,match,reject} from './commands.ts';
@@ -29,7 +29,37 @@ export function registerCompletions(app:FastifyInstance,store:Store,clock:()=>nu
   function effective(card:Card){if(!h.visibleCard(card,all,h.nodes(c.project_id)))return false;let cursor:Card|undefined=card;while(cursor){if(cursor.state==='cancelled')return false;if(cursor.id===c.id)return true;cursor=cursor.parent_ticket_id?all.get(cursor.parent_ticket_id):undefined;}return false;}
   const leaves=desc.filter(card=>!parents.has(card.id)&&effective(card));if(!leaves.length)blockers.push({ticket_id:c.id,reason:'NO_EFFECTIVE_LEAVES'});
   for(const item of desc)if(effective(item)&&item.state!=='done'&&db.prepare("SELECT id FROM executions WHERE ticket_id=? AND state='active'").get(item.id))blockers.push({ticket_id:item.id,reason:'ACTIVE_EXECUTION'});
-  for(const leaf of leaves){let completion_id:string|null=null,closure_id:string|null=null,context_sha256:string|null=null;try{const accepted=acceptedResult(store,leaf.id);if(c.completion_gate==='merged'&&leaf.type==='code'&&lastIntegration(store,leaf)?.result_commit!==accepted.result_commit)blockers.push({ticket_id:leaf.id,reason:'MERGE_CONFIRMATION_REQUIRED'});if(accepted.kind==='completion')completion_id=accepted.id;else closure_id=accepted.id;context.assertCurrent(leaf,accepted.snapshot_id);context_sha256=context.current(leaf).hash;}catch(error){if(error instanceof CommandError)blockers.push({ticket_id:leaf.id,reason:error.message});else throw error;}leafResults.push({ticket_id:leaf.id,completion_id,closure_id,context_sha256});}
+  for(const item of desc){
+   if(!effective(item)||!parents.has(item.id))continue;
+   if(item.state!=='done'||!item.closure_valid)blockers.push({ticket_id:item.id,reason:'CHILD_CLOSURE_REQUIRED'});
+   else try{
+    const accepted=acceptedResult(store,item.id);
+    closureContext(store,item,accepted.snapshot_id,context.current(item));
+   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:item.id,reason:error.message});}
+  }
+  for(const leaf of leaves){
+   let completion_id:string|null=null,closure_id:string|null=null,context_sha256:string|null=null;
+   try{
+    const accepted=acceptedResult(store,leaf.id);
+    const current=context.current(leaf);
+    if(leaf.type==='code'){
+     let merge=false;
+     for(let cursor:Card|undefined=leaf;cursor;cursor=cursor.parent_ticket_id?all.get(cursor.parent_ticket_id):undefined){
+      merge ||= cursor.completion_gate==='merged';
+      if(cursor.id===c.id)break;
+     }
+     const latest=db.prepare("SELECT action FROM hierarchy_events WHERE object_id=? AND action IN ('integration.verified','integration.revoked') ORDER BY sequence DESC LIMIT 1").get(leaf.id);
+     if(latest?.action==='integration.revoked'||completionView(store,accepted.record).review_state==='rejected')
+      blockers.push({ticket_id:leaf.id,reason:'REVIEW_REQUIRED'});
+     else if(merge&&!verifiedIntegration(store,leaf,accepted.record.execution_id,accepted.result_commit,current.value.repository))
+      blockers.push({ticket_id:leaf.id,reason:'MERGE_CONFIRMATION_REQUIRED'});
+    }
+    if(accepted.kind==='completion')completion_id=accepted.id;else closure_id=accepted.id;
+    closureContext(store,leaf,accepted.snapshot_id,current);
+    context_sha256=current.hash;
+   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:leaf.id,reason:error.message});}
+   leafResults.push({ticket_id:leaf.id,completion_id,closure_id,context_sha256});
+  }
   if(c.type!=='code'&&c.completion_gate==='merged'&&!leaves.some(leaf=>leaf.type==='code'))blockers.push({ticket_id:c.id,reason:'MERGE_CONFIRMATION_REQUIRED'});
   const structure=desc.sort((a,b)=>a.id.localeCompare(b.id)).map(item=>{const row=db.prepare('SELECT current_completion_id,current_closure_id,active_execution_id FROM tickets WHERE id=?').get(item.id)!;return {id:item.id,parent_ticket_id:item.parent_ticket_id,node_id:item.node_id,state:item.state,archived:item.archived,task_version:item.task_version,completion_id:row.current_completion_id,closure_id:row.current_closure_id,active_execution_id:row.active_execution_id};});const parentContext=context.current(c);return {ticket_id:c.id,etag:c.etag,eligible:!blockers.length,descendant_signature:contentHash({parent_task_version:c.task_version,parent_context:parentContext.hash,structure,leaves:leafResults.sort((a,b)=>a.ticket_id.localeCompare(b.ticket_id))}),effective_leaves:leaves.length,blockers};
  }

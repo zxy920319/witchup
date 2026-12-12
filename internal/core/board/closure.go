@@ -60,7 +60,13 @@ type Closure struct {
 	Valid             bool
 	TaskVersion       uint64
 }
+type ClosureBlocker struct {
+	TicketID, Key               string
+	State                       State
+	Reason, Explanation, Action string
+}
 type ClosurePreview struct {
+	Diagnostics             []ClosureBlocker
 	Signature               string
 	AwaitingOwner, Eligible bool
 	Blockers                []string
@@ -116,6 +122,9 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 	var out ClosurePreview
 	h := sha256.New()
 	enc := json.NewEncoder(h)
+	if err := enc.Encode([]any{parent.ID, parent.TaskVersion, parent.CompletionGate}); err != nil {
+		return ClosurePreview{}, err
+	}
 	leaves, activeChildren, codeLeaves := 0, 0, 0
 	ready := true
 	queue := []string{id}
@@ -133,8 +142,19 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 				ready = ready && t.State == Done
 			}
 			// Stable order and versioned identities prevent accepting an older preview.
-			if err := enc.Encode([]any{key, root, t.Version, t.TaskVersion, t.State, t.CompletionID, t.ClosureID}); err != nil {
+			if err := enc.Encode([]any{key, root, t.CompletionGate, t.Version, t.TaskVersion, t.State, t.CompletionID, t.ClosureID}); err != nil {
 				return ClosurePreview{}, err
+			}
+			block := func(reason, explanation, action string) {
+				out.Blockers = append(out.Blockers, key)
+				out.Diagnostics = append(out.Diagnostics, ClosureBlocker{key, t.Key, t.State, reason, explanation, action})
+			}
+			if t.State != Done || p.ticketHasActive(key) {
+				block("DEPENDENCY_NOT_DONE", "Child is unfinished or still running", "Finish the child and its execution")
+				if len(children[key]) > 0 {
+					queue = append(queue, key)
+				}
+				continue
 			}
 			var snapshot string
 			if len(children[key]) > 0 {
@@ -149,15 +169,39 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 				if t.Kind == Code {
 					codeLeaves++
 					view := p.deliveryView(done, deliveryTarget(contexts[key].Repository))
-					if view.Validity == "review_required" || parent.CompletionGate == Merged && (!done.IntegrationVerified || view.Integration.Source != "git_verified") {
-						out.Blockers = append(out.Blockers, key)
+					if view.Validity == "review_required" {
+						block("REVIEW_REQUIRED", "Result rejected or integration revoked", "Review the current result and restore valid evidence")
+						continue
+					}
+					requireMerge := t.CompletionGate == Merged
+					for ancestor := root; ancestor != ""; ancestor = p.tickets[ancestor].ParentID {
+						requireMerge = requireMerge || p.tickets[ancestor].CompletionGate == Merged
+						if ancestor == id {
+							break
+						}
+					}
+					if requireMerge && (!done.IntegrationVerified || view.Integration.Source != "git_verified") {
+						block("MERGE_CONFIRMATION_REQUIRED", "No verified integration for current target", "Verify the result on its required branch")
 						continue
 					}
 				}
 			}
 			ctx := contexts[key]
-			if t.State != Done || snapshot == "" || p.ticketHasActive(key) || p.checkContext(t, ctx) != nil || p.work.contexts.RequireCurrent(ctx, snapshot) != nil {
-				out.Blockers = append(out.Blockers, key)
+			if snapshot == "" {
+				block("RESULT_MISSING", "No valid completion or closure", "Check the accepted result and closure history")
+				continue
+			}
+			if p.checkContext(t, ctx) != nil {
+				block("CONTEXT_STALE", "Task or dependency changed", "Reconcile the current requirements and results")
+				continue
+			}
+			hash, err := p.work.contexts.ClosureHash(ctx, snapshot)
+			if err != nil {
+				block(err.Error(), "Accepted evidence differs from current context", "Compare the accepted snapshot and current task")
+				continue
+			}
+			if err := enc.Encode(hash); err != nil {
+				return ClosurePreview{}, err
 			}
 		}
 	}
@@ -242,4 +286,37 @@ func (p *Project) CloseParent(match TicketMatch, actor Actor, in ClosureInput, c
 	record.Valid = true
 	record.Acceptance = slices.Clone(record.Acceptance)
 	return record, nil
+}
+
+// RemoveParentMergeRequirement changes the parent's policy only. The task
+// definition and accepted child outputs keep their original versions.
+// Versioned previews still become stale and the event records both gates.
+func (p *Project) RemoveParentMergeRequirement(match TicketMatch, actor Actor, reason string) (Ticket, error) {
+	p.work.mu.Lock()
+	defer p.work.mu.Unlock()
+	if actor.OwnerID == "" || actor.SessionID != "" {
+		return Ticket{}, ErrForbidden
+	}
+	t, err := p.matchTicket(match)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if p.details.Archived || p.ticketVisible(t) != nil {
+		return Ticket{}, ErrArchived
+	}
+	if t.CompletionGate != Merged || !hasText(reason) || (t.State != Todo && t.State != InProgress) {
+		return Ticket{}, ErrInvalid
+	}
+	for id := t.ParentID; id != ""; id = p.tickets[id].ParentID {
+		if p.tickets[id].State == Cancelled || p.tickets[id].State == Done {
+			return Ticket{}, ErrInvalidScope
+		}
+	}
+	for _, child := range p.tickets {
+		if child.ParentID == t.ID {
+			t.CompletionGate = WorkCompleted
+			return p.saveExecutionTicket(t, "ticket.merge_requirement_removed", "merged -> work_completed: "+reason), nil
+		}
+	}
+	return Ticket{}, ErrParentNotExecutable
 }

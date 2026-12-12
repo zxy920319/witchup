@@ -13,6 +13,9 @@ import (
 	"github.com/zxy920319/witchup/internal/core/canonical"
 )
 
+// MigrationLimit applies only to the offline SQLite migration command.
+const MigrationLimit = 64 << 20
+
 const BundleLimit = MaxBytes - 1024
 const collections = "projects nodes tickets specs spec_revisions instructions instruction_revisions sessions decisions deliveries session_events provider_requests tool_manifests tool_readiness references attachments retrospectives closures instruction_acks agents executions contexts progress delivery_reports confirmations events workspaces principals repositories dependencies assignment_history completions artifacts execution_acks messages tool_syncs retro_actions idempotency_history attachment_blobs knowledge_candidates candidate_revisions retrospective_revisions spec_import_sources tool_manifest_revisions tool_environment_reports execution_ack_reports turn_bindings history_observations binding_history hierarchy_events identity_events provider_effects activity_boundaries tool_sync_authorizations"
 
@@ -132,7 +135,7 @@ func manifest(payload map[string]any, project string) ([]any, int, error) {
 	return entries, count, nil
 }
 
-func (t *Transfer) validate(doc map[string]any, project string) ([]byte, Preview, error) {
+func (t *Transfer) validate(doc map[string]any, project string, limit int) ([]byte, Preview, error) {
 	if integer(doc["schema_version"]) != 2 || t.Graph == nil {
 		return nil, Preview{}, ErrInvalid
 	}
@@ -166,7 +169,7 @@ func (t *Transfer) validate(doc map[string]any, project string) ([]byte, Preview
 	if err != nil {
 		return nil, Preview{}, ErrInvalid
 	}
-	if len(raw) > BundleLimit {
+	if len(raw) > limit {
 		return nil, Preview{}, ErrLimit
 	}
 	if err := checkImages(payload, t.Decode); err != nil {
@@ -181,14 +184,22 @@ func (t *Transfer) validate(doc map[string]any, project string) ([]byte, Preview
 // ValidateBundle checks an offline logical export without granting access to a
 // workspace. Online callers must still pass through prepare and owner checks.
 func (t *Transfer) ValidateBundle(raw []byte) ([]byte, Preview, error) {
-	if len(raw) > MaxBytes {
+	return t.validateBytes(raw, MaxBytes, BundleLimit)
+}
+
+func (t *Transfer) ValidateMigration(raw []byte) ([]byte, Preview, error) {
+	return t.validateBytes(raw, MigrationLimit, MigrationLimit)
+}
+
+func (t *Transfer) validateBytes(raw []byte, inputLimit, limit int) ([]byte, Preview, error) {
+	if len(raw) > inputLimit {
 		return nil, Preview{}, ErrLimit
 	}
 	value, err := parse(raw)
 	if err != nil {
 		return nil, Preview{}, err
 	}
-	return t.validate(object(value, "schema_version", "exported_at", "payload", "manifest"), "")
+	return t.validate(object(value, "schema_version", "exported_at", "payload", "manifest"), "", limit)
 }
 
 func (t *Transfer) prepare(a Access, key string, raw []byte) (string, []byte, Preview, error) {
@@ -284,7 +295,7 @@ func (t *Transfer) Export(a Access, project string, markdown bool, source Snapsh
 	if err != nil {
 		return nil, "", err
 	}
-	data, p, err := t.validate(map[string]any{"schema_version": json.Number("2"), "exported_at": t.timestamp(hash, a.Now()), "payload": payload, "manifest": entries}, project)
+	data, p, err := t.validate(map[string]any{"schema_version": json.Number("2"), "exported_at": t.timestamp(hash, a.Now()), "payload": payload, "manifest": entries}, project, BundleLimit)
 	if err != nil {
 		return nil, "", err
 	}

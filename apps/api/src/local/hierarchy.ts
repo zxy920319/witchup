@@ -167,6 +167,9 @@ export function registerHierarchy(app:FastifyInstance,store:Store,clock:()=>numb
     if(('session_id' in input||'assignee' in input)&&card.session_id){ticketSessions(store).link(card.id,card.session_id,new Date(clock()).toISOString());audit(card.project_id,card.id,'ticket.session_linked',{target_session_id:card.session_id});}
     if(input.position!==undefined){const peers=ordered([...all.values()].filter(c=>c.parent_ticket_id===card.parent_ticket_id&&c.node_id===card.node_id&&c.state===card.state&&c.board_column===card.board_column&&!c.archived));peers.forEach((value,index)=>{const position=(index+1)*1024;if(value.position!==position){value.position=position;if(value.id!==card.id)value.row_version++;save(value);}});}
     if(structural||definitionChanged)invalidateMany([old.parent_ticket_id,card.parent_ticket_id],all);
+    if(old.completion_gate==='merged'&&card.completion_gate==='work_completed'&&!structural&&
+       old.title===card.title&&old.work_branch===card.work_branch&&sameJSON(old.definition,card.definition))
+      audit(card.project_id,card.id,'ticket.merge_requirement_removed',{previous_task_version:old.task_version,task_version:card.task_version});
     if(definitionChanged)audit(card.project_id,card.id,'context.invalidated',{task_version:card.task_version,previous_task_version:old.task_version});
     audit(old.project_id,card.id,'ticket.updated',{before_parent:old.parent_ticket_id,parent_ticket_id:card.parent_ticket_id,archived:card.archived,task_version:card.task_version,etag:card.etag});return card;
   }));

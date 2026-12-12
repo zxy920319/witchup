@@ -8,13 +8,13 @@ import {validateImage} from './image.ts';
 import {readExportHistory} from './export-history.ts';
 import {logicalBundleMaximumBytes} from './recovery-limits.ts';
 import {createHash} from 'node:crypto';
-const maximumBytes=logicalBundleMaximumBytes,maximumObjects=100000;
+const maximumObjects=100000;
 type Row=Record<string,any>;
 export type ExportPayload=Record<string,any[]>;
 function parse(value:unknown){try{return JSON.parse(String(value));}catch{throw new CommandError(422,'CHECKSUM_MISMATCH');}}
 function checked(row:Row){const record=parse(row.record);if(row.sha256!==undefined&&row.sha256!==null&&contentHash(record)!==row.sha256)throw new CommandError(422,'CHECKSUM_MISMATCH');return record;}
 /** Synchronous read transaction: never await a codec, HTTP or provider with this snapshot open. */
-export function readExportSnapshot(store:Store,projectId?:string,resolveClaim?:import("./export-derived.ts").ClaimResolver){
+export function readExportSnapshot(store:Store,projectId?:string,resolveClaim?:import("./export-derived.ts").ClaimResolver,maximumBytes=logicalBundleMaximumBytes){
  const {db,identity}=store,collections=Object.keys((exportSchemas.ExportPayload as any).properties),payload:ExportPayload=Object.fromEntries(collections.map(name=>[name,[]])),images:{metadata:Row;bytes:Buffer}[]=[];
  let bytes=0,objects=0;const projectIds=new Set<string>(),ticketIds=new Set<string>(),sessionIds=new Set<string>(),agentIds=new Set<string>();
  const rows=(sql:string,...args:any[]):Iterable<Row>=>db.prepare(sql).iterate(...args) as Iterable<Row>;
@@ -83,4 +83,4 @@ export function readExportSnapshot(store:Store,projectId?:string,resolveClaim?:i
 }
 const binaryHash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 export async function validateExportImages(images:{metadata:Row;bytes:Buffer}[]){for(const {metadata,bytes}of images){const decoded=await validateImage(bytes,metadata.media_type);if(['sha256','byte_length','width','height','frames'].some(k=>(decoded as any)[k]!==metadata[k]))throw new CommandError(422,'CHECKSUM_MISMATCH');}}
-export function exportBundle(payload:ExportPayload,exportedAt:string){const manifest=Object.entries(payload).map(([collection,values])=>({collection,count:values.length,sha256:contentHash(values)})),bundle={schema_version:2,exported_at:exportedAt,manifest,payload};if(Buffer.byteLength(canonicalJSON(bundle),'utf8')>maximumBytes)throw new CommandError(413,'PAYLOAD_TOO_LARGE');return bundle;}
+export function exportBundle(payload:ExportPayload,exportedAt:string,maximumBytes=logicalBundleMaximumBytes){const manifest=Object.entries(payload).map(([collection,values])=>({collection,count:values.length,sha256:contentHash(values)})),bundle={schema_version:2,exported_at:exportedAt,manifest,payload};if(Buffer.byteLength(canonicalJSON(bundle),'utf8')>maximumBytes)throw new CommandError(413,'PAYLOAD_TOO_LARGE');return bundle;}

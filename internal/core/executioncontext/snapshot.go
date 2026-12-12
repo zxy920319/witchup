@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -259,4 +260,49 @@ func compareUTF16(a, b string) int {
 func digest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
+}
+
+// ClosureHash binds the review to today's context. Historical general work
+// keeps its publication history. A later publication is not a new task or
+// result. Execution, dependency, ticket and acceptance checks stay strict.
+func (l *Ledger) ClosureHash(current Content, id string) (string, error) {
+	snapshot, err := l.Snapshot(current.Ticket.ID, id)
+	if err != nil {
+		return "", err
+	}
+	raw, hash, err := encodeContent(current)
+	if err != nil {
+		return "", err
+	}
+	if snapshot.SHA256 == hash {
+		return hash, nil
+	}
+	if current.Ticket.Type != "general" {
+		return "", ErrStale
+	}
+	var past, now Content
+	if json.Unmarshal(snapshot.CanonicalJSON, &past) != nil || json.Unmarshal(raw, &now) != nil {
+		return "", ErrInvalid
+	}
+	// Only forward publication changes on the same identifiers qualify.
+	advance := func(a *Publication, b Publication) {
+		if b.Revision > a.Revision {
+			*a = b
+		}
+	}
+	advance(&past.Instruction, now.Instruction)
+	advance(&past.DefaultInstruction, now.DefaultInstruction)
+	for i := range past.Specs {
+		if i < len(now.Specs) && past.Specs[i].ID == now.Specs[i].ID {
+			advance(&past.Specs[i].Publication, now.Specs[i].Publication)
+		}
+	}
+	if past.Repository == nil {
+		past.Repository = now.Repository
+	}
+	_, candidate, err := encodeContent(past)
+	if err != nil || candidate != hash {
+		return "", ErrStale
+	}
+	return hash, nil
 }

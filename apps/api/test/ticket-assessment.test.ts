@@ -114,3 +114,58 @@ test('owner approval rejects a result signature changed since the user preview',
 test('parent user acceptance does not wait for another participant on an already completed child',async t=>{
  const f=await participantFixture(t),parent=await f.card('Parent'),child=(await f.write('POST','/projects/'+f.project.id+'/tickets',{parent_ticket_id:parent.id,title:'Parallel child',type:'general',definition,completion_gate:'work_completed',priority:'P2'})).json().data,a=await f.start(0,child.id),b=await f.start(1,child.id);const r=await report(f,1,child.id,['AC-1'],{execution_id:b.execution.id,summary:'All child acceptance passed',result});assert.equal(r.statusCode,201,r.body);assert.equal(f.store.db.prepare('SELECT state FROM executions WHERE id=?').get(a.execution.id)!.state,'active');const preview=(await f.ownerRead('/tickets/'+parent.id+'/closure-preview')).json().data;assert.equal(preview.eligible,true,JSON.stringify(preview));let c=(await f.ownerRead('/tickets/'+parent.id)).json().data;const ctx=(await f.ownerRead('/tickets/'+parent.id+'/context')).json().data;const accepted=await f.write('POST','/tickets/'+parent.id+'/assessment-reports',{session_id:null,task_version:c.task_version,snapshot_id:ctx.snapshot_id,criteria:[{criterion_id:'AC-1',status:'pass',evidence:'User accepts current completed child result'}]},c.etag);assert.equal(accepted.statusCode,201,accepted.body);assert.equal((await f.ownerRead('/tickets/'+parent.id)).json().data.state,'done');assert.equal(f.store.db.prepare('SELECT state FROM executions WHERE id=?').get(a.execution.id)!.state,'active');
 });
+
+test('assessment lists each blocking descendant with its board identity',async t=>{
+ const f=await participantFixture(t);
+ const root=await f.card('Root');
+ async function child(id:string,title:string){
+  const res=await f.write('POST','/projects/'+f.project.id+'/tickets',{parent_ticket_id:id,node_id:null,title,type:'general',definition,completion_gate:'work_completed',priority:'P2'});
+  assert.equal(res.statusCode,201,res.body);
+  return res.json().data;
+ }
+ const branch=await child(root.id,'Branch'),leaf=await child(branch.id,'Leaf'),other=await child(root.id,'Other');
+ const res=await f.read(0,'/tickets/'+root.id+'/assessment');
+ assert.equal(res.statusCode,200,res.body);
+ const data=res.json().data;
+ assert.ok(data.remaining_gates.includes('CHILDREN_NOT_COMPLETE'));
+ assert.deepEqual(data.child_blockers.map((x:any)=>x.key).sort(),[branch.key,leaf.key,other.key].sort());
+ for(const issue of data.child_blockers){
+  assert.equal(issue.state,'todo');
+  assert.ok(issue.reason&&issue.explanation&&issue.action);
+ }
+});
+
+test('removing the parent merge requirement preserves accepted work without auto-closing',async t=>{
+ const f=await participantFixture(t);
+ const res=await f.write('POST','/projects/'+f.project.id+'/tickets',{title:'Release',type:'general',definition,completion_gate:'merged',priority:'P2'});
+ assert.equal(res.statusCode,201,res.body);
+ const id=res.json().data.id;
+ const child=(await f.write('POST','/projects/'+f.project.id+'/tickets',{parent_ticket_id:id,node_id:null,title:'Child',type:'general',definition,completion_gate:'work_completed',priority:'P2'})).json().data;
+ const run=await f.start(0,child.id);
+ const ctx=(await f.read(0,'/tickets/'+child.id+'/context')).json().data;
+ const done=await f.post(0,'/executions/'+run.execution.id+'/complete',{expected_assignment_epoch:run.ticket.assignment_epoch,snapshot_id:ctx.snapshot_id,summary:'Local result',acceptance_results:[{id:'AC-1',status:'pass',evidence:'Fixture'}],result},run.ticket.etag);
+ assert.equal(done.statusCode,200,done.body);
+ // The child was completed against an older publication. A later
+ // publication leaves its own version, criteria and dependencies unchanged.
+ const rules='/projects/'+f.project.id+'/instruction';
+ const old=(await f.ownerRead(rules)).json().data;
+ const draft=(await f.write('PATCH',rules,{body:'New rules for future work'},old.etag)).json().data;
+ const published=await f.write('POST',rules+'/publish',{change_note:'v2'},draft.etag);
+ assert.ok(published.statusCode<300,published.body);
+ const path='/tickets/'+id;
+ const read=async()=> (await f.ownerRead(path+'/assessment')).json().data;
+ assert.equal((await read()).child_blockers[0].reason,'MERGE_CONFIRMATION_REQUIRED');
+ const parent=(await f.ownerRead(path)).json().data;
+ const patch=await f.write('PATCH',path,{completion_gate:'work_completed'},parent.etag);
+ assert.equal(patch.statusCode,200,patch.body);
+ const updated=patch.json().data,view=await read();
+ assert.deepEqual(view.child_blockers,[]);
+ assert.ok(view.remaining_gates.includes('PARENT_USER_ACCEPTANCE_REQUIRED'));
+ assert.notEqual(updated.state,'done');
+ const approval=(await f.ownerRead(path+'/context')).json().data;
+ const accepted=await f.write('POST',path+'/assessment-reports',{session_id:null,task_version:updated.task_version,snapshot_id:approval.snapshot_id,criteria:[{criterion_id:'AC-1',status:'pass',evidence:'Explicit acceptance of current work'}]},updated.etag);
+ assert.equal(accepted.statusCode,201,accepted.body);
+ const closed=(await f.ownerRead(path)).json().data;
+ assert.equal(closed.state,'done');
+ assert.equal(closed.closure_valid,true);
+});
