@@ -28,3 +28,15 @@ Migration 00002 adds the ticket ownership and state fields used for execution. T
 - AuditAfter reads committed events by project position. Advance the cursor to the last row returned. Project-local counter updates serialize allocation through commit and roll back with failed writes. Audit records contain identifiers and actions, excluding report contents. External delivery is separate work in WU-019.
 
 The integration test races two physical connections, releases and reclaims work, forces foreign key and audit failures, and compares twelve concurrent receipts with their audit entries. Goose DownTo(0) removes the test tables before a fresh Up. Dropping migration 00002 destroys its stored execution history. Use disposable schemas only.
+
+## Transactional outbox and jobs
+
+Migration 00003 stores the replay receipt and each queued message in the same PostgreSQL transaction as the command. No scheduler is started. The preview still uses memory.
+
+1. Authenticate and authorize every call, including retries. Give `ExecuteOnce` a trusted workspace, project, actor, optional session, operation (method and concrete path), UUID key and validated JSON. Use the shared canonical JSON format with safe integer values. A matching retry returns the saved status, body and ETag with the replay flag. A different payload returns `ErrKeyReused`.
+2. Run database writes only through the supplied transaction-bound queries. Return a successful reply and zero or more messages. Each delivery key must be stable and unique within its project and topic. For reminders, include the occurrence, rule and channel. A duplicate delivery key on a separate command rejects that transaction. Never store credentials in responses or jobs.
+3. Poll `Lease` for one project at a time. Each call recovers up to 100 expired leases or missed deadlines, then tries one due row using SKIP LOCKED. A worker can see pgx.ErrNoRows while other rows are locked or more recovery remains. Keep polling. Lease durations and retry delays use millisecond precision. Choose a lease longer than the provider timeout.
+4. Perform external calls only after the lease commits. Send the same provider key on every attempt and scope it to the originating project and topic. Set ProviderIdempotent only when the provider guarantees deduplication throughout the retry window. Finish with the returned job, including its original version and token. ErrLostLease means the worker can no longer update this job.
+5. Use RetryableFailure only for confirmed non-delivery. Unknown outcomes and expired leases without provider deduplication enter `unknown` for reconciliation. Safe retries are bounded by MaxAttempts and the optional deadline. Exhausted known failures become `dead`, overdue pending jobs become `missed`. Delivery never completes the originating ticket.
+
+The integration suite tests rollback on duplicate enqueue, concurrent command replay, canonical payload mismatch, session isolation, a fresh pool, concurrent workers, expired and stale leases, retry delays, deadlines and uncertain delivery. Down discards jobs and receipts. Use only disposable schemas for migration rollback tests.

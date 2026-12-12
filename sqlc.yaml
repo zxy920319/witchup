@@ -5,6 +5,7 @@ sql:
     queries:
       - internal/adapters/postgres/queries.sql
       - internal/adapters/postgres/work.sql
+      - internal/adapters/postgres/outbox.sql
     gen:
       go:
         package: postgres

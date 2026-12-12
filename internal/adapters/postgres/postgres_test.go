@@ -191,6 +191,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(snapshot)
 	}
 	testWork(t, ctx, db, w, pid, owner, ticket, originalID)
+	testOutbox(t, ctx, db, w, pid, owner)
 	snap.TicketID = uuid.New()
 	expectState(t, q.StoreSnapshot(ctx, snap), "23514")
 	snap.TicketID = ticket
