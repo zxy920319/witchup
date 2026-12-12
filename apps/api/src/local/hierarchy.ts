@@ -1,6 +1,7 @@
 import {agentActor} from './agents.ts';
 import {ticketSessions} from './ticket-sessions.ts';
-import {validBranch} from './branch-target.ts';
+import {lastIntegration} from './git-integration.ts';
+import {ticketRepository,validBranch} from './branch-target.ts';
 import {tags as normalizeTags,cancelledAncestor,blockage,searchTicketIds} from './ticket-meta.ts';
 import {randomBytes,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
@@ -136,11 +137,18 @@ export function registerHierarchy(app:FastifyInstance,store:Store,clock:()=>numb
     const old=cardById(request.params.id);match(request,old.etag);project(old.project_id,true);const input=request.body;
     if(old.completion_gate==='merged'&&input.completion_gate==='work_completed'){
       if(agentActor(request))throw new CommandError(403,'FORBIDDEN');
-      // Owners may explicitly select local work for a new code leaf.
-      // An existing execution must retain the gate it started under.
-      if(old.type==='code'&&!db.prepare('SELECT 1 FROM tickets WHERE parent_ticket_id=? LIMIT 1').get(old.id)
-        &&db.prepare('SELECT 1 FROM executions WHERE ticket_id=? LIMIT 1').get(old.id))
-        throw new CommandError(409,'INVALID_SCOPE',{field:'completion_gate'});
+      // A started child keeps its own gate. For a standalone ticket only,
+      // preserve the owner's local workflow after the current run was verified.
+      if(old.type==='code'&&!db.prepare('SELECT 1 FROM tickets WHERE parent_ticket_id=? LIMIT 1').get(old.id)){
+        const run=db.prepare('SELECT id,state FROM executions WHERE ticket_id=? ORDER BY rowid DESC LIMIT 1').get(old.id);
+        if(run){
+          const proof=lastIntegration(store,old),repo=ticketRepository(store,old);
+          if(old.parent_ticket_id||input.parent_ticket_id||run.state!=='active'||!proof||!repo||
+             proof.execution_id!==run.id||proof.repository_id!==repo.id||
+             proof.configuration_revision!==repo.configuration_revision||proof.target_branch!==repo.integration_branch)
+            throw new CommandError(409,'INVALID_SCOPE',{field:'completion_gate'});
+        }
+      }
     }
     if(input.work_branch&&!validBranch(input.work_branch))throw new CommandError(422,'VALIDATION_FAILED',{field:'work_branch'});
     if(Object.keys(input).every(key=>key==='priority'||key==='tags')){
