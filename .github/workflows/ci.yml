@@ -46,7 +46,7 @@ jobs:
           run_legacy=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              go.mod|go.sum|cmd/core/*|internal/core/*|internal/coreclient/*|internal/adapters/memory/*|internal/adapters/postgres/*|migrations/*|sqlc.yaml|api/openapi.json|api/README.md|.github/workflows/go-core.yml|.github/workflows/ci.yml|README.md)
+              go.mod|go.sum|cmd/core/*|cmd/legacy-import/*|internal/core/*|internal/coreclient/*|internal/adapters/memory/*|internal/adapters/postgres/*|migrations/*|sqlc.yaml|api/openapi.json|api/README.md|.github/workflows/go-core.yml|.github/workflows/ci.yml|README.md)
                 ;;
               *)
                 run_legacy=true

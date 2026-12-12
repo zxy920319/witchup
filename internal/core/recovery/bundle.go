@@ -178,6 +178,19 @@ func (t *Transfer) validate(doc map[string]any, project string) ([]byte, Preview
 	return raw, Preview{SchemaVersion: 2, Hash: digest(raw), Objects: n, Warnings: []string{"恢复会停用会话与活跃执行，保留历史作者；不会自动发送或重放任何 AI 请求。", "仅恢复到空工作空间；完整图片已在本机解码核对。"}}, nil
 }
 
+// ValidateBundle checks an offline logical export without granting access to a
+// workspace. Online callers must still pass through prepare and owner checks.
+func (t *Transfer) ValidateBundle(raw []byte) ([]byte, Preview, error) {
+	if len(raw) > MaxBytes {
+		return nil, Preview{}, ErrLimit
+	}
+	value, err := parse(raw)
+	if err != nil {
+		return nil, Preview{}, err
+	}
+	return t.validate(object(value, "schema_version", "exported_at", "payload", "manifest"), "")
+}
+
 func (t *Transfer) prepare(a Access, key string, raw []byte) (string, []byte, Preview, error) {
 	owner, err := a.allow("", authority.OwnerOnly)
 	if err != nil {
@@ -186,14 +199,7 @@ func (t *Transfer) prepare(a Access, key string, raw []byte) (string, []byte, Pr
 	if !uuid.MatchString(key) {
 		return "", nil, Preview{}, ErrInvalid
 	}
-	if len(raw) > MaxBytes {
-		return "", nil, Preview{}, ErrLimit
-	}
-	value, err := parse(raw)
-	if err != nil {
-		return "", nil, Preview{}, err
-	}
-	data, p, err := t.validate(object(value, "schema_version", "exported_at", "payload", "manifest"), "")
+	data, p, err := t.ValidateBundle(raw)
 	if err != nil {
 		return "", nil, Preview{}, err
 	}
