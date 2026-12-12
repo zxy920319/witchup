@@ -554,7 +554,7 @@ func TestClosureReportsEachUnfinishedDescendant(t *testing.T) {
 		t.Fatal(v)
 	}
 	for _, d := range v.Diagnostics {
-		if d.Key == "" || d.Action == "" || d.Explanation == "" || d.Reason != "DEPENDENCY_NOT_DONE" {
+		if d.Key == "" || d.Action == "" || d.Explanation == "" || (d.Reason != reasonDependencyNotDone && d.Reason != reasonChildClosureRequired) {
 			t.Fatal(d)
 		}
 	}
@@ -602,6 +602,27 @@ func TestRelaxedParentGatePreservesChildPolicy(t *testing.T) {
 			if preview().Eligible {
 				t.Fatal("revocation ignored")
 			}
+		}
+	}
+}
+
+func TestClosureReasons(t *testing.T) {
+	raw, err := os.ReadFile("../../../api/compat/closure-reasons.json")
+	requireOK(t, err)
+	var codes []ClosureReason
+	requireOK(t, json.Unmarshal(raw, &codes))
+	if len(codes) != len(closureMessages) {
+		t.Fatal(codes)
+	}
+	for _, code := range codes {
+		m := closureMessages[code]
+		if m[0] == "" || m[1] == "" {
+			t.Fatal(code)
+		}
+	}
+	for err, want := range map[error]ClosureReason{executioncontext.ErrNotFound: reasonResultMissing, executioncontext.ErrChecksum: reasonChecksumMismatch, executioncontext.ErrTooLarge: reasonContextTooLarge, errors.New("private"): reasonValidationFailed} {
+		if got := closureReason(err); got != want {
+			t.Fatal(got)
 		}
 	}
 }

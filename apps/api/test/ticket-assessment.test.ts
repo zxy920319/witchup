@@ -1,3 +1,6 @@
+import {readFileSync} from 'node:fs';
+import {messages,primaryBlockers,reasonFor,reasons} from '../src/local/closure-blockers.ts';
+import {CommandError} from '../src/local/commands.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {participantFixture,definition} from './participant-fixture.ts';
@@ -171,4 +174,25 @@ test('removing the parent merge requirement preserves accepted work without auto
  const closed=(await f.ownerRead(path)).json().data;
  assert.equal(closed.state,'done');
  assert.equal(closed.closure_valid,true);
+});
+
+test('assessment reports one actionable blocker per running child',async t=>{
+ const f=await participantFixture(t);
+ const root=await f.card('Root');
+ const child=(await f.write('POST','/projects/'+f.project.id+'/tickets',{parent_ticket_id:root.id,node_id:null,title:'Running',type:'general',definition,completion_gate:'work_completed',priority:'P2'})).json().data;
+ await f.start(0,child.id);
+ const res=await f.read(0,'/tickets/'+root.id+'/assessment');
+ assert.equal(res.statusCode,200,res.body);
+ const issues=res.json().data.child_blockers;
+ assert.deepEqual(issues.map((x:any)=>[x.key,x.reason]),[[child.key,'ACTIVE_EXECUTION']]);
+});
+
+test('public closure reasons and priorities match the shared contract',()=>{
+ const fixture=JSON.parse(readFileSync(new URL('../../../api/compat/closure-reasons.json',import.meta.url),'utf8'));
+ assert.deepEqual(reasons,fixture);
+ for(const code of reasons)assert.ok(messages[code].every(s=>s.trim()));
+ assert.equal(reasonFor(new CommandError(409,'CAPABILITY_UNAVAILABLE')),'RESULT_MISSING');
+ assert.equal(reasonFor(new CommandError(409,'unexpected detail')),'VALIDATION_FAILED');
+ const blockers=primaryBlockers(reasons.toReversed().map(reason=>({ticket_id:'one',reason})));
+ assert.deepEqual(blockers,[{ticket_id:'one',reason:'REVIEW_REQUIRED'}]);
 });

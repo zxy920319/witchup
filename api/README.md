@@ -58,9 +58,26 @@ of the published Witchup Spec 父卡自动进入进行中与用户验收
 records the reason and returns accepted ancestors to In Progress. Starting a
 child preserves an existing parent block until it is explicitly resolved.
 
-Closure checks the current snapshot, acceptance criteria, descendant signature
-and applicable merge evidence. Owner rejection reopens the current leaf and
-invalidates ancestor closures. Previous decisions remain readable by ID.
+Closure checks the current parent snapshot, criteria, descendant signature
+and applicable merge evidence. For completed general work, a later revision
+of an existing publication or a first repository binding can be reconciled.
+The same ticket definition, dependency results, specification IDs and existing
+target are still required. Execution snapshots remain strict. A fresh preview
+binds the current context to the decision. Owner rejection reopens the current
+leaf and invalidates ancestor closures. Previous decisions remain readable by ID.
+
+An owner can remove a parent merge requirement (ticket.merge_requirement_removed).
+This policy change preserves child gates, revocations and the need for explicit
+acceptance. The compatibility API uses ticket PATCH. The Go board exposes
+RemoveParentMergeRequirement in process only. Neither grants authority to
+override a blocker or delegate an owner decision.
+
+ClosurePreview.Diagnostics and the compatibility API's parent assessment
+child_blockers identify a ticket, key, state, reason, explanation and suggested
+action. The CLI assessment command returns the API response including
+remaining_gates. The [reason list](compat/closure-reasons.json) defines priority
+for multiple findings on one ticket, highest first. A read uses one snapshot.
+A later closure rechecks current evidence and can reject a stale preview.
 A dependency identifies either a leaf completion or a valid parent closure.
 
 The process-local board records reports separately from owner confirmations.

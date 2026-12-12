@@ -1,3 +1,4 @@
+import {messages,reasonFor,type Blocker} from './closure-blockers.ts';
 import {contentHash} from './canonical.ts';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -65,23 +66,13 @@ export function registerTicketAssessment(app:FastifyInstance,store:Store,clock:(
  function assessment(id:string){
   const view=assessmentFor(store,id),parent=h.cardById(id);
   if(['done','cancelled'].includes(parent.state)||!db.prepare('SELECT 1 FROM tickets WHERE parent_ticket_id=? LIMIT 1').get(id))return view;
-  const messages:Record<string,[string,string]>={
-   ACTIVE_EXECUTION:['Execution still active','Finish or stop the active execution'],
-   CHILD_CLOSURE_REQUIRED:['Child parent lacks a valid closure','Review its children and confirm current results'],
-   DEPENDENCY_NOT_DONE:['Child or dependency is incomplete','Finish the outstanding work and check dependencies'],
-   CONTEXT_STALE:['Requirements or accepted dependency changed','Compare the accepted snapshot and revalidate the changed result'],
-   MERGE_CONFIRMATION_REQUIRED:['Required integration is missing','Verify the current commit on the applicable target'],
-   REVIEW_REQUIRED:['Result rejected or integration revoked','Review and restore current evidence'],
-   NO_EFFECTIVE_LEAVES:['No effective children','Check cancelled and archived branches'],
-   CHECKSUM_MISMATCH:['Evidence integrity check failed','Recover the original verified evidence']
-  };
-  let blockers;
-  try{blockers=completions.preview(parent).blockers;}
-  catch(e){if(!(e instanceof CommandError))throw e;blockers=[{ticket_id:id,reason:e.message}];}
   const children=h.cards(parent.project_id);
+  let blockers:Blocker[];
+  try{blockers=completions.preview(parent,children).blockers;}
+  catch(e){if(!(e instanceof CommandError))throw e;blockers=[{ticket_id:id,reason:reasonFor(e)}];}
   const child_blockers=blockers.map(({ticket_id,reason})=>{
    const t=children.get(ticket_id)!;
-   const [explanation,action]=messages[reason]??['Accepted evidence unavailable','Check the child history and current result'];
+   const [explanation,action]=messages[reason];
    return {ticket_id,key:t.key,state:t.state,reason,explanation,action};
   });
   const gates=view.remaining_gates.filter(g=>g!=='CHILDREN_NOT_COMPLETE');
@@ -111,7 +102,14 @@ export function registerTicketAssessment(app:FastifyInstance,store:Store,clock:(
   const waivedIds=view.criteria.filter(i=>i.status==='waived').map(i=>i.id),items:Criterion[]=view.criteria.map(i=>({id:i.id,status:i.status==='pass'?'pass':i.status==='waived'?'not_run':'fail',evidence:i.status==='waived'?'User waived: '+i.waiver?.reason:i.evidence??'Not verified'}));
   try{completions.finalizeExecution(request,e.id,{expected_assignment_epoch:e.assignment_epoch,snapshot_id:saved.snapshot_id!,summary:candidate.summary,acceptance_results:items,result:candidate.result},waivedIds,true);}catch(error){if(error instanceof CommandError&&[409,422,403].includes(error.status)){h.audit(c.project_id,c.id,'assessment.pending',{task_version:c.task_version,code:error.message,created_at:now()});return;}throw error;}
  }
- app.get<{Params:{id:string}}>('/tickets/:id/assessment',{schema:{params,response:{200:assessmentResponseSchema}}},async(request,reply)=>{try{return {data:assessment(request.params.id),meta:{request_id:request.id}};}catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message);throw error;}});
+ app.get<{Params:{id:string}}>('/tickets/:id/assessment',{schema:{params,response:{200:assessmentResponseSchema}}},async(request,reply)=>{try{
+  db.exec('BEGIN');
+  try{
+   const data=assessment(request.params.id);
+   db.exec('COMMIT');
+   return {data,meta:{request_id:request.id}};
+  }catch(error){db.exec('ROLLBACK');throw error;}
+ }catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message);throw error;}});
  app.post<{Params:{id:string};Body:{session_id:string|null;task_version:number;snapshot_id:string;criteria:CriterionReport[];expected_evidence_signature?:string;completion_candidate?:Candidate}}>('/tickets/:id/assessment-reports',{schema:{params,body:assessmentRequestSchemas.report,response:{201:assessmentResponseSchema}}},async(request,reply)=>command(store,request,reply,201,()=>{
   const input=request.body,c=current(request,request.params.id,input.task_version),actor=agentActor(request);if(actor&&input.session_id!==actor.sessionId)throw new CommandError(403,'FORBIDDEN');if(input.session_id)ticketSessions(store).assertParticipant(c.id,input.session_id);context.assertCurrent(c,input.snapshot_id);if(input.expected_evidence_signature&&input.expected_evidence_signature!==evidenceSignature(store,c))throw new CommandError(409,'EVIDENCE_CHANGED');
   if(new Set(input.criteria.map(i=>i.criterion_id)).size!==input.criteria.length||input.criteria.some(i=>!i.evidence.trim()||!c.definition.acceptance.some(ac=>ac.id===i.criterion_id)))throw new CommandError(422,'VALIDATION_FAILED');

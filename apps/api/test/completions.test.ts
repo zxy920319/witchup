@@ -191,3 +191,24 @@ test('a started code leaf keeps its own merge gate',async t=>{
  assert.equal(response.statusCode,409,response.body);
  assert.equal((await f.read('/tickets/'+leaf.id)).json().data.completion_gate,'merged');
 });
+
+test('standalone merge relaxation pins every field of the current receipt',async t=>{
+ const f=await setup(t);
+ const project=(await f.read(f.base)).json().data;
+ const configured=(await f.write('PATCH',f.base,{repository:{canonical_url:'https://example.invalid/team/repo.git',integration_branch:'phase2'}},project.etag)).json().data;
+ const leaf=await f.card('Standalone',{type:'code'});
+ const run=await f.start(leaf,{repository_id:configured.repository.id,repository_identity_match:true,branch:'codex/started',base_commit:'a'.repeat(40),dirty:false});
+ const path='/tickets/'+leaf.id;
+ const repo=(await f.read(path+'/context')).json().data.content.repository;
+ const receipt={id:randomUUID(),ticket_id:leaf.id,execution_id:run.execution.id,
+  result_commit:'b'.repeat(40),repository_id:repo.id,configuration_revision:repo.configuration_revision,
+  target_branch:repo.integration_branch,created_at:new Date().toISOString(),verification:{target_commit:'c'.repeat(40)}};
+ for(const mismatch of [{execution_id:randomUUID()},{repository_id:randomUUID()},
+  {configuration_revision:repo.configuration_revision+1},{target_branch:'other'},{}]){
+  const proof={...receipt,...mismatch};
+  f.store.db.prepare('INSERT INTO hierarchy_events(project_id,object_id,action,actor_id,created_at,payload) VALUES (?,?,?,?,?,?)')
+   .run(project.id,leaf.id,'integration.verified',f.store.identity.owner_id,receipt.created_at,JSON.stringify({receipt:proof,sha256:contentHash(proof)}));
+  const result=await f.write('PATCH',path,{completion_gate:'work_completed'},run.ticket.etag);
+  assert.equal(result.statusCode,Object.keys(mismatch).length?409:200,result.body);
+ }
+});

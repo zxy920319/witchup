@@ -1,3 +1,4 @@
+import {primaryBlockers,reasonFor,type Blocker} from './closure-blockers.ts';
 import {assessmentFor,assertOwnerAcceptance,evidenceSignature} from './ticket-assessment.ts';
 import {verifiedIntegration} from './git-integration.ts';
 import {completionView,deliveryEvidence} from './delivery-view.ts';
@@ -25,17 +26,35 @@ export function registerCompletions(app:FastifyInstance,store:Store,clock:()=>nu
  function integrationConfirmed(ticketId:string,executionId:string,resultCommit:string|undefined,repository:ReturnType<typeof context.assertCurrent>['repository']){if(!repository||!resultCommit)return false;let confirmed=false;for(const row of db.prepare('SELECT record FROM confirmations WHERE ticket_id=? AND execution_id=? ORDER BY rowid').all(ticketId,executionId)){const data=JSON.parse(String(row.record));if(data.dimension==='integration'&&data.result_commit===resultCommit&&data.repository_id===repository.id&&data.repository_configuration_revision===repository.configuration_revision&&data.integration_branch===repository.integration_branch)confirmed=data.state==='confirmed_merged';}return confirmed;}
  function completeRecord(id:string){const row=db.prepare('SELECT record,sha256 FROM completions WHERE id=?').get(id);if(!row)throw new CommandError(404,'NOT_FOUND');const data=JSON.parse(String(row.record));h.cardById(data.ticket_id);if(contentHash(data)!==row.sha256)throw new CommandError(409,'CHECKSUM_MISMATCH');return completionView(store,data);}
  function closureRecord(id:string){const row=db.prepare('SELECT record,sha256 FROM parent_closures WHERE id=?').get(id);if(!row)throw new CommandError(404,'NOT_FOUND');const data=JSON.parse(String(row.record)),c=h.cardById(data.ticket_id);if(contentHash(data)!==row.sha256)throw new CommandError(409,'CHECKSUM_MISMATCH');const current=db.prepare('SELECT current_closure_id FROM tickets WHERE id=?').get(c.id);const valid=c.state==='done'&&c.closure_valid&&current?.current_closure_id===id;return {...data,valid,etag:`"closure-${id}-${valid?'valid':'invalid'}"`};}
- function preview(c:Card){const all=h.cards(c.project_id),desc:Card[]=[],queue=[c.id],seen=new Set<string>();while(queue.length){const id=queue.shift()!;if(seen.has(id))throw new CommandError(409,'DEPENDENCY_CYCLE');seen.add(id);for(const child of all.values())if(child.parent_ticket_id===id){desc.push(child);queue.push(child.id);}}if(!desc.length)throw new CommandError(409,'PARENT_NOT_EXECUTABLE');const parents=new Set([...all.values()].map(item=>item.parent_ticket_id)),blockers:{ticket_id:string;reason:string}[]=[],leafResults:{ticket_id:string;completion_id:string|null;closure_id:string|null;context_sha256:string|null}[]=[];
-  function effective(card:Card){if(!h.visibleCard(card,all,h.nodes(c.project_id)))return false;let cursor:Card|undefined=card;while(cursor){if(cursor.state==='cancelled')return false;if(cursor.id===c.id)return true;cursor=cursor.parent_ticket_id?all.get(cursor.parent_ticket_id):undefined;}return false;}
-  const leaves=desc.filter(card=>!parents.has(card.id)&&effective(card));if(!leaves.length)blockers.push({ticket_id:c.id,reason:'NO_EFFECTIVE_LEAVES'});
-  for(const item of desc)if(effective(item)&&item.state!=='done'&&db.prepare("SELECT id FROM executions WHERE ticket_id=? AND state='active'").get(item.id))blockers.push({ticket_id:item.id,reason:'ACTIVE_EXECUTION'});
-  for(const item of desc){
-   if(!effective(item)||!parents.has(item.id))continue;
+ function preview(c:Card,all=h.cards(c.project_id)){
+  const tree=h.nodes(c.project_id),children=new Map<string,Card[]>();
+  for(const item of all.values()){
+   if(!item.parent_ticket_id)continue;
+   const siblings=children.get(item.parent_ticket_id)??[];
+   siblings.push(item);
+   children.set(item.parent_ticket_id,siblings);
+  }
+  if(!children.has(c.id))throw new CommandError(409,'PARENT_NOT_EXECUTABLE');
+  const desc:Card[]=[],queue=[c.id],seen=new Set<string>();
+  for(let i=0;i<queue.length;i++){
+   const id=queue[i]!;
+   if(seen.has(id))throw new CommandError(409,'DEPENDENCY_CYCLE');
+   seen.add(id);
+   for(const child of children.get(id)??[]){desc.push(child);queue.push(child.id);}
+  }
+  const blockers:Blocker[]=[],leafResults:{ticket_id:string;completion_id:string|null;closure_id:string|null;context_sha256:string|null}[]=[];
+  function effective(card:Card){if(!h.visibleCard(card,all,tree))return false;let cursor:Card|undefined=card;while(cursor){if(cursor.state==='cancelled')return false;if(cursor.id===c.id)return true;cursor=cursor.parent_ticket_id?all.get(cursor.parent_ticket_id):undefined;}return false;}
+  const visible=desc.filter(effective),leaves=visible.filter(card=>!children.has(card.id));if(!leaves.length)blockers.push({ticket_id:c.id,reason:'NO_EFFECTIVE_LEAVES'});
+  const active=new Set(db.prepare(`SELECT DISTINCT e.ticket_id FROM executions e
+   JOIN tickets t ON t.id=e.ticket_id WHERE t.project_id=? AND e.state='active'`).all(c.project_id).map(row=>row.ticket_id));
+  for(const item of visible)if(item.state!=='done'&&active.has(item.id))blockers.push({ticket_id:item.id,reason:'ACTIVE_EXECUTION'});
+  for(const item of visible){
+   if(!children.has(item.id))continue;
    if(item.state!=='done'||!item.closure_valid)blockers.push({ticket_id:item.id,reason:'CHILD_CLOSURE_REQUIRED'});
    else try{
     const accepted=acceptedResult(store,item.id);
     closureContext(store,item,accepted.snapshot_id,context.current(item));
-   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:item.id,reason:error.message});}
+   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:item.id,reason:reasonFor(error)});}
   }
   for(const leaf of leaves){
    let completion_id:string|null=null,closure_id:string|null=null,context_sha256:string|null=null;
@@ -58,11 +77,13 @@ export function registerCompletions(app:FastifyInstance,store:Store,clock:()=>nu
     if(accepted.kind==='completion')completion_id=accepted.id;else closure_id=accepted.id;
     closureContext(store,leaf,accepted.snapshot_id,current);
     context_sha256=current.hash;
-   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:leaf.id,reason:error.message});}
+   }catch(error){if(!(error instanceof CommandError))throw error;blockers.push({ticket_id:leaf.id,reason:reasonFor(error)});}
    leafResults.push({ticket_id:leaf.id,completion_id,closure_id,context_sha256});
   }
   if(c.type!=='code'&&c.completion_gate==='merged'&&!leaves.some(leaf=>leaf.type==='code'))blockers.push({ticket_id:c.id,reason:'MERGE_CONFIRMATION_REQUIRED'});
-  const structure=desc.sort((a,b)=>a.id.localeCompare(b.id)).map(item=>{const row=db.prepare('SELECT current_completion_id,current_closure_id,active_execution_id FROM tickets WHERE id=?').get(item.id)!;return {id:item.id,parent_ticket_id:item.parent_ticket_id,node_id:item.node_id,state:item.state,archived:item.archived,task_version:item.task_version,completion_id:row.current_completion_id,closure_id:row.current_closure_id,active_execution_id:row.active_execution_id};});const parentContext=context.current(c);return {ticket_id:c.id,etag:c.etag,eligible:!blockers.length,descendant_signature:contentHash({parent_task_version:c.task_version,parent_context:parentContext.hash,structure,leaves:leafResults.sort((a,b)=>a.ticket_id.localeCompare(b.ticket_id))}),effective_leaves:leaves.length,blockers};
+  const pointers=new Map(db.prepare('SELECT id,current_completion_id,current_closure_id,active_execution_id FROM tickets WHERE project_id=?')
+   .all(c.project_id).map(row=>[row.id,row]));
+  const structure=desc.sort((a,b)=>a.id.localeCompare(b.id)).map(item=>{const row=pointers.get(item.id)!;return {id:item.id,parent_ticket_id:item.parent_ticket_id,node_id:item.node_id,state:item.state,archived:item.archived,task_version:item.task_version,completion_id:row.current_completion_id,closure_id:row.current_closure_id,active_execution_id:row.active_execution_id};});const parentContext=context.current(c);return {ticket_id:c.id,etag:c.etag,eligible:!blockers.length,descendant_signature:contentHash({parent_task_version:c.task_version,parent_context:parentContext.hash,structure,leaves:leafResults.sort((a,b)=>a.ticket_id.localeCompare(b.ticket_id))}),effective_leaves:leaves.length,blockers:primaryBlockers(blockers)};
  }
  app.get<{Params:{id:string}}>('/tickets/:id/completions',{schema:{params,querystring:pageQuery,response:{200:{$ref:'AcceptedCompletionListResponse#'}}}},async(request,reply)=>{try{h.cardById(request.params.id);const items=db.prepare("SELECT c.id,coalesce(d.revision,0) delivery_revision,p.repository_revision,CASE WHEN json_extract(t.record,'$.state')='done' AND t.current_completion_id=c.id AND t.active_execution_id IS NULL THEN 1 ELSE 0 END current_flag FROM completions c JOIN tickets t ON t.id=c.ticket_id JOIN projects p ON p.id=t.project_id LEFT JOIN delivery_revisions d ON d.execution_id=c.execution_id WHERE c.ticket_id=? ORDER BY c.rowid").all(request.params.id).map(row=>({id:String(row.id),etag:`"completion-${row.id}-delivery-${row.delivery_revision}-repo-${row.repository_revision}-current-${row.current_flag}"`}));const page=stablePage(store,clock,request,'completions:'+request.params.id,items);return {...page,data:page.data.map(item=>completeRecord(item.id))};}catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message,error.details);throw error;}});
  app.get<{Params:{id:string}}>('/tickets/:id/closures',{schema:{params,querystring:pageQuery,response:{200:{$ref:'ClosureListResponse#'}}}},async(request,reply)=>{try{const card=h.cardById(request.params.id),pointer=db.prepare('SELECT current_closure_id FROM tickets WHERE id=?').get(card.id);const items=db.prepare('SELECT id FROM parent_closures WHERE ticket_id=? ORDER BY rowid').all(request.params.id).map(row=>({id:String(row.id),etag:`"closure-${row.id}-${card.state==='done'&&card.closure_valid&&pointer?.current_closure_id===row.id?'valid':'invalid'}"`}));const page=stablePage(store,clock,request,'closures:'+request.params.id,items);return {...page,data:page.data.map(item=>closureRecord(item.id))};}catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message,error.details);throw error;}});

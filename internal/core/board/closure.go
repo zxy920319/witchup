@@ -61,9 +61,10 @@ type Closure struct {
 	TaskVersion       uint64
 }
 type ClosureBlocker struct {
-	TicketID, Key               string
-	State                       State
-	Reason, Explanation, Action string
+	TicketID, Key       string
+	State               State
+	Reason              ClosureReason
+	Explanation, Action string
 }
 type ClosurePreview struct {
 	Diagnostics             []ClosureBlocker
@@ -127,6 +128,12 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 	}
 	leaves, activeChildren, codeLeaves := 0, 0, 0
 	ready := true
+	active := map[string]bool{}
+	for _, run := range p.work.executions {
+		if run.State == ExecutionActive {
+			active[run.Binding.TicketID] = true
+		}
+	}
 	queue := []string{id}
 	for len(queue) > 0 {
 		root := queue[0]
@@ -145,32 +152,40 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 			if err := enc.Encode([]any{key, root, t.CompletionGate, t.Version, t.TaskVersion, t.State, t.CompletionID, t.ClosureID}); err != nil {
 				return ClosurePreview{}, err
 			}
-			block := func(reason, explanation, action string) {
-				out.Blockers = append(out.Blockers, key)
-				out.Diagnostics = append(out.Diagnostics, ClosureBlocker{key, t.Key, t.State, reason, explanation, action})
+			if len(children[key]) > 0 {
+				queue = append(queue, key)
+			} else {
+				leaves++
+				if t.Kind == Code {
+					codeLeaves++
+				}
 			}
-			if t.State != Done || p.ticketHasActive(key) {
-				block("DEPENDENCY_NOT_DONE", "Child is unfinished or still running", "Finish the child and its execution")
+			if active[key] {
+				out.block(t, reasonActiveExecution)
+				continue
+			}
+			if t.State != Done {
 				if len(children[key]) > 0 {
-					queue = append(queue, key)
+					out.block(t, reasonChildClosureRequired)
+				} else {
+					out.block(t, reasonDependencyNotDone)
 				}
 				continue
 			}
 			var snapshot string
 			if len(children[key]) > 0 {
-				queue = append(queue, key)
-				if t.ClosureValid {
-					snapshot = p.work.closures[t.ClosureID].SnapshotID
+				if !t.ClosureValid {
+					out.block(t, reasonChildClosureRequired)
+					continue
 				}
+				snapshot = p.work.closures[t.ClosureID].SnapshotID
 			} else {
-				leaves++
 				done := p.work.completions[t.CompletionID]
 				snapshot = done.SnapshotID
 				if t.Kind == Code {
-					codeLeaves++
 					view := p.deliveryView(done, deliveryTarget(contexts[key].Repository))
 					if view.Validity == "review_required" {
-						block("REVIEW_REQUIRED", "Result rejected or integration revoked", "Review the current result and restore valid evidence")
+						out.block(t, reasonReviewRequired)
 						continue
 					}
 					requireMerge := t.CompletionGate == Merged
@@ -181,23 +196,23 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 						}
 					}
 					if requireMerge && (!done.IntegrationVerified || view.Integration.Source != "git_verified") {
-						block("MERGE_CONFIRMATION_REQUIRED", "No verified integration for current target", "Verify the result on its required branch")
+						out.block(t, reasonMergeConfirmationRequired)
 						continue
 					}
 				}
 			}
 			ctx := contexts[key]
 			if snapshot == "" {
-				block("RESULT_MISSING", "No valid completion or closure", "Check the accepted result and closure history")
+				out.block(t, reasonResultMissing)
 				continue
 			}
-			if p.checkContext(t, ctx) != nil {
-				block("CONTEXT_STALE", "Task or dependency changed", "Reconcile the current requirements and results")
+			if err := p.checkContext(t, ctx); err != nil {
+				out.block(t, closureReason(err))
 				continue
 			}
 			hash, err := p.work.contexts.ClosureHash(ctx, snapshot)
 			if err != nil {
-				block(err.Error(), "Accepted evidence differs from current context", "Compare the accepted snapshot and current task")
+				out.block(t, closureReason(err))
 				continue
 			}
 			if err := enc.Encode(hash); err != nil {
@@ -207,8 +222,10 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 	}
 	out.Signature = fmt.Sprintf("%x", h.Sum(nil))
 	out.AwaitingOwner = parent.State != Done && activeChildren > 0 && ready
-	if leaves == 0 || parent.CompletionGate == Merged && parent.Kind != Code && codeLeaves == 0 {
-		out.Blockers = append(out.Blockers, id)
+	if leaves == 0 {
+		out.block(parent, reasonNoEffectiveLeaves)
+	} else if parent.CompletionGate == Merged && parent.Kind != Code && codeLeaves == 0 {
+		out.block(parent, reasonMergeConfirmationRequired)
 	}
 	out.Eligible = out.AwaitingOwner && (parent.State == Todo || parent.State == InProgress) && len(out.Blockers) == 0
 	return out, nil
