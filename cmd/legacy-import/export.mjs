@@ -1,0 +1,64 @@
+// Input must be an offline SQLite backup, never the running service's database.
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {migrations} from '../../apps/api/src/local/store.ts';
+import {readExportSnapshot, exportBundle, validateExportImages} from '../../apps/api/src/local/export-read.ts';
+import {validateImportGraph} from '../../apps/api/src/local/import-graph.ts';
+import {exportTableInventory} from '../../apps/api/src/local/export-inventory.ts';
+
+function snapshot(path) {
+  const db = new DatabaseSync(path, {readOnly: true});
+  try {
+    db.exec('PRAGMA query_only=ON');
+    const versions = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
+    if (db.prepare('PRAGMA user_version').get().user_version !== migrations.length ||
+        versions.length !== migrations.length || versions.some(({version,checksum},i) =>
+          version !== migrations[i].version ||
+          checksum !== createHash('sha256').update(migrations[i].sql).digest('hex'))) {
+      throw new Error('schema');
+    }
+    const orphans = [];
+    for (const row of db.prepare('PRAGMA foreign_key_check').iterate()) {
+      if (orphans.length === 100) break;
+      orphans.push({table:Object.hasOwn(exportTableInventory,row.table) ? row.table : 'other',
+        rowid:row.rowid, foreign_key:row.fkid});
+    }
+    if (orphans.length) return {orphans};
+    const identity = db.prepare('SELECT owner_id,workspace_id FROM local_identity WHERE singleton=1').get();
+    const result = readExportSnapshot({db,identity});
+    // Catch rows omitted by project-scoped joins even on schemas without a physical FK.
+    const tables = ['projects','tickets','attachments','specs','spec_revisions',
+      'instructions','instruction_revisions','project_activity','project_references','executions'];
+    for (const name of tables) {
+      const collection = ({project_activity:'events',project_references:'references'})[name] ?? name;
+      const count = db.prepare('SELECT count(*) AS n FROM ' + name).get().n;
+      if (count !== result.payload[collection].length) orphans.push({table:name,source:count,exported:result.payload[collection].length});
+    }
+    const tickets = new Map(result.payload.tickets.map(t => [t.id,t.project_id]));
+    for (const [ordinal,t] of result.payload.tickets.entries()) {
+      if (t.parent_ticket_id && tickets.get(t.parent_ticket_id) !== t.project_id && orphans.length < 100)
+        orphans.push({table:'tickets',relation:'parent_ticket_id',ordinal});
+    }
+    return {...result,orphans};
+  } finally {
+    db.close();
+  }
+}
+
+try {
+  const {payload,images,orphans} = snapshot(process.argv[2]);
+  if (orphans.length) {
+    console.error(JSON.stringify({orphans}));
+    process.exitCode = 1;
+  } else {
+    await validateExportImages(images);
+    validateImportGraph(payload);
+    process.stdout.write(JSON.stringify(exportBundle(payload,new Date().toISOString())));
+  }
+} catch (error) {
+  // Never print source data, paths or driver diagnostics.
+  const field = error.details?.field;
+  const relation = typeof field === 'string' && /^[a-z_.]{1,80}$/.test(field) ? field : undefined;
+  console.error(JSON.stringify({error:'Invalid SQLite backup, orphan or checksum failure',relation}));
+  process.exitCode = 1;
+}

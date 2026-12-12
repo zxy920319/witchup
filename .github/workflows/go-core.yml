@@ -48,3 +48,13 @@ jobs:
         env:
           WITCHUP_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -count=1 -v ./internal/adapters/postgres
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Import an offline SQLite fixture into PostgreSQL
+        env:
+          WITCHUP_TEST_EXPORT: '1'
+          WITCHUP_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        run: go test -count=1 -v -run '^TestImport$' ./cmd/legacy-import
