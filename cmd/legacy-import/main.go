@@ -111,7 +111,7 @@ func run() error {
 		return err
 	}
 	bridge := legacy.Bridge{Checkout: root}
-	transfer := recovery.Transfer{Graph: bridge, Decode: bridge.Decode}
+	transfer := recovery.Transfer{Graph: legacy.MigrationBridge{Bridge: bridge}, Decode: bridge.Decode}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, recovery.MaxBytes+1))
 	if err != nil {
 		return err

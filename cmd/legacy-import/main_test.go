@@ -47,7 +47,7 @@ func fixture(t *testing.T) []byte {
 	root, err := filepath.Abs("../..")
 	must(t, err)
 	bridge := legacy.Bridge{Checkout: root}
-	transfer := recovery.Transfer{Graph: bridge, Decode: bridge.Decode}
+	transfer := recovery.Transfer{Graph: legacy.MigrationBridge{Bridge: bridge}, Decode: bridge.Decode}
 	data, _, err := transfer.ValidateBundle(raw)
 	must(t, err)
 	if bytes.Contains(data, []byte("automatic_binding_key")) || bytes.Contains(data, []byte("native_cwd")) {
@@ -57,11 +57,23 @@ func fixture(t *testing.T) []byte {
 	if _, _, err := transfer.ValidateBundle(corrupt); err == nil {
 		t.Fatal("changed content accepted")
 	}
-	for _, mode := range []string{"parent", "blob"} {
+	// Even if an external producer bypasses the exporter, the import bridge
+	// rejects credential text in an otherwise schema-compatible field.
+	contaminated := bytes.Replace(raw, []byte("Source child"), []byte("acs_"+strings.Repeat("a", 64)), 1)
+	if err := bridge.Validate(contaminated); err != nil {
+		t.Fatal("expected valid legacy graph", err)
+	}
+	if err := transfer.Graph.Validate(contaminated); err != recovery.ErrInvalid {
+		t.Fatal("migration credential guard failed")
+	}
+	for _, mode := range []string{"parent", "blob", "credential"} {
 		cmd := exec.Command("node", "export.mjs", path+"."+mode)
 		var report bytes.Buffer
 		cmd.Stderr = &report
 		out, err := cmd.Output()
+		if mode == "credential" && (!strings.Contains(report.String(), "Credential material rejected") || strings.Contains(report.String(), "acb_")) {
+			t.Fatal("expected redacted credential report")
+		}
 		if err == nil || len(out) > 0 || report.Len() == 0 || mode == "parent" && !strings.Contains(report.String(), "parent_ticket_id") {
 			t.Fatalf("%s: %s", mode, report.String())
 		}

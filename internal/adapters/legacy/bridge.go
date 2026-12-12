@@ -77,7 +77,18 @@ func (b Bridge) run(raw []byte, limit int, args ...string) ([]byte, error) {
 }
 
 func (b Bridge) Validate(raw []byte) error {
-	out, err := b.run(raw, 32, "validate")
+	return b.validate(raw, "validate")
+}
+
+// MigrationBridge adds the offline credential gate to schema and graph checks.
+type MigrationBridge struct{ Bridge }
+
+func (b MigrationBridge) Validate(raw []byte) error {
+	return b.validate(raw, "migration")
+}
+
+func (b Bridge) validate(raw []byte, mode string) error {
+	out, err := b.run(raw, 32, mode)
 	if err != nil {
 		return err
 	}
