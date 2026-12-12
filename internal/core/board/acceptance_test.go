@@ -586,6 +586,9 @@ func TestRelaxedParentGatePreservesChildPolicy(t *testing.T) {
 		if _, err = p.RemoveParentMergeRequirement(ticketMatch(parent), Actor{SessionID: "one"}, "no deployment"); !errors.Is(err, ErrForbidden) {
 			t.Fatal(err)
 		}
+		if _, err = p.RemoveParentMergeRequirement(ticketMatch(parent), Actor{OwnerID: " "}, "local"); !errors.Is(err, ErrForbidden) {
+			t.Fatal("blank owner accepted", err)
+		}
 		owner := Actor{OwnerID: "owner"}
 		next, err := p.RemoveParentMergeRequirement(ticketMatch(parent), owner, "local work accepted")
 		requireOK(t, err)

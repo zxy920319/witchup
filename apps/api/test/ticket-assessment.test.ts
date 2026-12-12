@@ -156,6 +156,9 @@ test('removing the parent merge requirement preserves accepted work without auto
  const read=async()=> (await f.ownerRead(path+'/assessment')).json().data;
  assert.equal((await read()).child_blockers[0].reason,'MERGE_CONFIRMATION_REQUIRED');
  const parent=(await f.ownerRead(path)).json().data;
+ const forbidden=await f.post(0,path,{completion_gate:'work_completed'},parent.etag,'PATCH');
+ assert.equal(forbidden.statusCode,403,forbidden.body);
+ assert.equal((await f.ownerRead(path)).json().data.completion_gate,'merged');
  const patch=await f.write('PATCH',path,{completion_gate:'work_completed'},parent.etag);
  assert.equal(patch.statusCode,200,patch.body);
  const updated=patch.json().data,view=await read();

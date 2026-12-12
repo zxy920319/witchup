@@ -294,7 +294,7 @@ func (p *Project) CloseParent(match TicketMatch, actor Actor, in ClosureInput, c
 func (p *Project) RemoveParentMergeRequirement(match TicketMatch, actor Actor, reason string) (Ticket, error) {
 	p.work.mu.Lock()
 	defer p.work.mu.Unlock()
-	if actor.OwnerID == "" || actor.SessionID != "" {
+	if !hasText(actor.OwnerID) || actor.SessionID != "" {
 		return Ticket{}, ErrForbidden
 	}
 	t, err := p.matchTicket(match)

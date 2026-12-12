@@ -1,3 +1,4 @@
+import {agentActor} from './agents.ts';
 import {ticketSessions} from './ticket-sessions.ts';
 import {validBranch} from './branch-target.ts';
 import {tags as normalizeTags,cancelledAncestor,blockage,searchTicketIds} from './ticket-meta.ts';
@@ -133,6 +134,14 @@ export function registerHierarchy(app:FastifyInstance,store:Store,clock:()=>numb
   });
   app.patch<{Params:{id:string};Body:CardInput}>('/tickets/:id',{schema:{params,body:{$ref:'TicketPatch#'},response:{200:{$ref:'TicketResponse#'}}}},async(request,reply)=>command(store,request,reply,200,()=>{
     const old=cardById(request.params.id);match(request,old.etag);project(old.project_id,true);const input=request.body;
+    if(old.completion_gate==='merged'&&input.completion_gate==='work_completed'){
+      if(agentActor(request))throw new CommandError(403,'FORBIDDEN');
+      // Owners may explicitly select local work for a new code leaf.
+      // An existing execution must retain the gate it started under.
+      if(old.type==='code'&&!db.prepare('SELECT 1 FROM tickets WHERE parent_ticket_id=? LIMIT 1').get(old.id)
+        &&db.prepare('SELECT 1 FROM executions WHERE ticket_id=? LIMIT 1').get(old.id))
+        throw new CommandError(409,'INVALID_SCOPE',{field:'completion_gate'});
+    }
     if(input.work_branch&&!validBranch(input.work_branch))throw new CommandError(422,'VALIDATION_FAILED',{field:'work_branch'});
     if(Object.keys(input).every(key=>key==='priority'||key==='tags')){
       if(old.archived)throw new CommandError(409,'ARCHIVED');const seen=new Set<string>();let parentId=old.parent_ticket_id;
@@ -168,6 +177,7 @@ export function registerHierarchy(app:FastifyInstance,store:Store,clock:()=>numb
     if(input.position!==undefined){const peers=ordered([...all.values()].filter(c=>c.parent_ticket_id===card.parent_ticket_id&&c.node_id===card.node_id&&c.state===card.state&&c.board_column===card.board_column&&!c.archived));peers.forEach((value,index)=>{const position=(index+1)*1024;if(value.position!==position){value.position=position;if(value.id!==card.id)value.row_version++;save(value);}});}
     if(structural||definitionChanged)invalidateMany([old.parent_ticket_id,card.parent_ticket_id],all);
     if(old.completion_gate==='merged'&&card.completion_gate==='work_completed'&&!structural&&
+       [...all.values()].some(child=>child.parent_ticket_id===card.id)&&
        old.title===card.title&&old.work_branch===card.work_branch&&sameJSON(old.definition,card.definition))
       audit(card.project_id,card.id,'ticket.merge_requirement_removed',{previous_task_version:old.task_version,task_version:card.task_version});
     if(definitionChanged)audit(card.project_id,card.id,'context.invalidated',{task_version:card.task_version,previous_task_version:old.task_version});

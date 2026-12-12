@@ -1,6 +1,6 @@
 import {assessmentFor,assertOwnerAcceptance,evidenceSignature} from './ticket-assessment.ts';
 import {verifiedIntegration} from './git-integration.ts';
-import {completionView} from './delivery-view.ts';
+import {completionView,deliveryEvidence} from './delivery-view.ts';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import type {Store} from './store.ts';
@@ -49,9 +49,10 @@ export function registerCompletions(app:FastifyInstance,store:Store,clock:()=>nu
       if(cursor.id===c.id)break;
      }
      const latest=db.prepare("SELECT action FROM hierarchy_events WHERE object_id=? AND action IN ('integration.verified','integration.revoked') ORDER BY sequence DESC LIMIT 1").get(leaf.id);
-     if(latest?.action==='integration.revoked'||completionView(store,accepted.record).review_state==='rejected')
+     const evidence=deliveryEvidence(store,accepted.record);
+     if(latest?.action==='integration.revoked'||evidence.revoked||evidence.view.review_state==='rejected')
       blockers.push({ticket_id:leaf.id,reason:'REVIEW_REQUIRED'});
-     else if(merge&&!verifiedIntegration(store,leaf,accepted.record.execution_id,accepted.result_commit,current.value.repository))
+     else if(merge&&!evidence.verified)
       blockers.push({ticket_id:leaf.id,reason:'MERGE_CONFIRMATION_REQUIRED'});
     }
     if(accepted.kind==='completion')completion_id=accepted.id;else closure_id=accepted.id;
