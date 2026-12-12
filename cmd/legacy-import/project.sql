@@ -9,6 +9,17 @@ INSERT INTO actors (workspace_id,id,role,disabled,row_version)
 SELECT workspace_id,(record->>'id')::uuid,'agent',true,(record->>'row_version')::bigint
 FROM legacy_records WHERE collection='agents';
 
+-- Historical owners retain attribution only. The live schema has a single
+-- owner slot. Use disabled non-owner actors for otherwise unmapped authors.
+INSERT INTO actors (workspace_id,id,role,disabled)
+SELECT p.workspace_id,p.source_id::uuid,'agent',true
+FROM legacy_records p
+WHERE p.collection='principals'
+  AND EXISTS (SELECT FROM legacy_records r WHERE r.workspace_id=p.workspace_id
+      AND r.collection IN ('instruction_revisions','spec_revisions')
+      AND r.record->>'actor_id'=p.source_id)
+  AND NOT EXISTS (SELECT FROM actors a WHERE a.workspace_id=p.workspace_id AND a.id=p.source_id::uuid);
+
 INSERT INTO projects (workspace_id,id,project_key,name,description,default_ticket_type,archived,row_version,created_at)
 SELECT workspace_id,(record->>'id')::uuid,record->>'key',record->>'name',record->>'description',
        record->>'default_ticket_type',(record->>'archived')::boolean,(record->>'row_version')::bigint,
@@ -26,12 +37,12 @@ FROM legacy_records WHERE collection='tickets' AND record->>'parent_ticket_id' I
 
 INSERT INTO documents (workspace_id,project_id,id,kind,title,body,row_version,published,archived)
 SELECT workspace_id,(record->>'project_id')::uuid,(record->>'id')::uuid,'spec',
-       record->>'title',record->>'draft_body',(record->>'row_version')::bigint,
+       record->>'title',coalesce(record->>'draft_body',''),(record->>'row_version')::bigint,
        (record->>'published_revision')::bigint,(record->>'archived')::boolean
 FROM legacy_records WHERE collection='specs'
 UNION ALL
 SELECT workspace_id,(record->>'project_id')::uuid,(record->>'project_id')::uuid,'instruction',
-       '',record->>'draft_body',(record->>'row_version')::bigint,(record->'published'->>'revision')::bigint,false
+       '',coalesce(record->>'draft_body',''),(record->>'row_version')::bigint,(record->'published'->>'revision')::bigint,false
 FROM legacy_records WHERE collection='instructions';
 
 -- Legacy revision rows have no historical title. Keep them in the immutable
