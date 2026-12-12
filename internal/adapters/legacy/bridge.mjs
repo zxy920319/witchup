@@ -1,6 +1,7 @@
 // Isolated M1 codec and schema bridge. No listener or production store.
 // Reserve exits 42/43 for confirmed input failures. Runtime errors propagate.
 import {containsCredential} from './credential-scan.mjs';
+import {historicalClaims,migrationSchemas} from './migration-history.mjs';
 import Fastify from 'fastify';
 import {readFileSync} from 'node:fs';
 import {CommandError} from '../../../apps/api/src/local/commands.ts';
@@ -21,14 +22,14 @@ if (mode === 'image') {
   }
 } else {
   const app = Fastify({bodyLimit:10*1024*1024,ajv:{customOptions:{removeAdditional:false,coerceTypes:false,useDefaults:false}}});
-  for (const [name,schema] of Object.entries(exportSchemas)) app.addSchema({...schema,$id:name});
+  for (const [name,schema] of Object.entries(mode === 'migration' ? migrationSchemas(exportSchemas) : exportSchemas)) app.addSchema({...schema,$id:name});
   app.setErrorHandler((error,request,reply)=>{
     if (error instanceof CommandError) return reply.code(error.status).send();
     return reply.send(error);
   });
   app.post('/', {schema:{body:{$ref:'ExportBundle#'}}}, (request,reply) => {
     if (mode === 'migration' && containsCredential(request.body)) return reply.code(422).send();
-    validateImportGraph(request.body.payload);
+    validateImportGraph(request.body.payload,mode === 'migration' ? historicalClaims : undefined);
     return mode === 'markdown' ? projectMarkdown(request.body.payload) : 'valid';
   });
   const result = await app.inject({method:'POST',url:'/',headers:{'content-type':'application/json'},payload:raw});

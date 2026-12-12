@@ -19,3 +19,9 @@ The exporter checks migration checksums, reads the typed logical snapshot with q
 - Attachment bytes and metadata use legacy_attachments with hash and length checks. The original metadata lacks the uploader and filename required by the live attachments table. Keep the original instead of inventing either.
 
 Set WITCHUP_TEST_EXPORT=1 and WITCHUP_TEST_POSTGRES to a disposable database for `go test -count=1 -run TestImport ./cmd/legacy-import`. This builds a synthetic backup with the legacy API, checks byte preservation, orphan and corruption rejection, imports into an isolated schema and compares records and relational projections. The optional WITCHUP_TEST_BUNDLE test path exercises only the database half with a previously validated fixture.
+
+## Historical v33 records
+
+The offline exporter and migration bridge can derive a missing owner claim session only when exactly one execution in the same assignment epoch corroborates the ticket, project, time, agent and session. The original hierarchy event stays unchanged. Explicit unknown IDs, contradictory bindings or ambiguous runs stop migration. Inspect the source history before retrying. Never insert an invented session.
+
+The migration bridge accepts typed board ordering fields on tickets.reordered, repair metadata on maintenance.stale_execution_pointer_repaired, and historical scopes on codex.permissions_updated. These records remain inert. The backup filename is private provenance and must never be opened, logged or interpreted as a server path. Desktop logical recovery keeps its existing schema and explicit-session requirement.
