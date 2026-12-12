@@ -9,7 +9,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -52,14 +51,9 @@ type Message struct {
 type Mutation func(context.Context, *Queries) (Reply, []Message, error)
 
 func requestDigest(payload []byte) ([32]byte, error) {
-	if !utf8.Valid(payload) || !json.Valid(payload) {
+	value, err := canonical.Parse(payload)
+	if err != nil {
 		return [32]byte{}, ErrInvalidCommand
-	}
-	var value any
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return [32]byte{}, err
 	}
 	encoded, err := canonical.Encode(value)
 	if err != nil {

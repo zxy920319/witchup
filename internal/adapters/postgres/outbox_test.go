@@ -230,3 +230,18 @@ func testOutbox(t *testing.T, ctx context.Context, pool *pgxpool.Pool, w, p, own
 		t.Fatal("reclaimed terminal or delayed job", err)
 	}
 }
+
+func TestRequestDigestStrictJSON(t *testing.T) {
+	for _, raw := range []string{
+		`{"x":1,"x":2}`, `[{"x":1,"\u0078":2}]`, `"\ud800"`, `"\udfff"`,
+	} {
+		if _, err := requestDigest([]byte(raw)); !errors.Is(err, ErrInvalidCommand) {
+			t.Errorf("accepted ambiguous request %s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`"\ufffd"`, `"\ud83d\ude00"`, `{"x":2}`} {
+		if _, err := requestDigest([]byte(raw)); err != nil {
+			t.Errorf("valid request %s: %v", raw, err)
+		}
+	}
+}
