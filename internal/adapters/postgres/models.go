@@ -60,6 +60,21 @@ type CollaborationSession struct {
 	EndedAt     pgtype.Timestamptz
 }
 
+type CommandReceipt struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	ProjectID   uuid.UUID
+	ActorID     uuid.UUID
+	SessionID   pgtype.UUID
+	Operation   string
+	RequestKey  uuid.UUID
+	RequestHash []byte
+	StatusCode  int32
+	Response    []byte
+	Etag        string
+	RecordedAt  pgtype.Timestamptz
+}
+
 type ContextSnapshot struct {
 	WorkspaceID   uuid.UUID
 	ProjectID     uuid.UUID
@@ -116,6 +131,25 @@ type ExecutionResult struct {
 	ExecutionID uuid.UUID
 	Payload     []byte
 	RecordedAt  pgtype.Timestamptz
+}
+
+type OutboxJob struct {
+	ID                 uuid.UUID
+	WorkspaceID        uuid.UUID
+	ProjectID          uuid.UUID
+	CommandID          uuid.UUID
+	Topic              string
+	DeliveryKey        string
+	Payload            []byte
+	ProviderIdempotent bool
+	MaxAttempts        int32
+	Attempts           int32
+	AvailableAt        pgtype.Timestamptz
+	Deadline           pgtype.Timestamptz
+	State              string
+	LeaseToken         pgtype.UUID
+	LeaseUntil         pgtype.Timestamptz
+	Version            int64
 }
 
 type Project struct {
