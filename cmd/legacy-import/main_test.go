@@ -48,13 +48,13 @@ func fixture(t *testing.T) []byte {
 	must(t, err)
 	bridge := legacy.Bridge{Checkout: root}
 	transfer := recovery.Transfer{Graph: legacy.MigrationBridge{Bridge: bridge}, Decode: bridge.Decode}
-	data, _, err := transfer.ValidateBundle(raw)
+	data, _, err := transfer.ValidateMigration(raw)
 	must(t, err)
 	if bytes.Contains(data, []byte("automatic_binding_key")) || bytes.Contains(data, []byte("native_cwd")) {
 		t.Fatal("live session metadata exported")
 	}
 	corrupt := bytes.Replace(raw, []byte("Source child"), []byte("edited child"), 1)
-	if _, _, err := transfer.ValidateBundle(corrupt); err == nil {
+	if _, _, err := transfer.ValidateMigration(corrupt); err == nil {
 		t.Fatal("changed content accepted")
 	}
 	// Even if an external producer bypasses the exporter, the import bridge
@@ -77,6 +77,35 @@ func fixture(t *testing.T) []byte {
 		if err == nil || len(out) > 0 || report.Len() == 0 || mode == "parent" && !strings.Contains(report.String(), "parent_ticket_id") {
 			t.Fatalf("%s: %s", mode, report.String())
 		}
+	}
+	var full bundle
+	must(t, json.Unmarshal(data, &full))
+	for _, project := range full.Payload["projects"] {
+		var source struct{ ID string }
+		must(t, json.Unmarshal(project, &source))
+		cmd := exec.Command("node", "export.mjs", path, "--project", source.ID)
+		cmd.Stderr = os.Stderr
+		scoped, err := cmd.Output()
+		must(t, err)
+		checked, _, err := transfer.ValidateMigration(scoped)
+		must(t, err)
+		var subset bundle
+		must(t, json.Unmarshal(checked, &subset))
+		if len(subset.Payload["projects"]) != 1 || !bytes.Equal(project, subset.Payload["projects"][0]) {
+			t.Fatal("incorrect project")
+		}
+		for _, ticket := range subset.Payload["tickets"] {
+			var row struct {
+				Project string `json:"project_id"`
+			}
+			must(t, json.Unmarshal(ticket, &row))
+			if row.Project != source.ID {
+				t.Fatal("unrelated ticket")
+			}
+		}
+	}
+	if out, err := exec.Command("node", "export.mjs", path, "--project", uuid.NewString()).Output(); err == nil || len(out) > 0 {
+		t.Fatal("unknown project fell back to full export")
 	}
 	return data
 }

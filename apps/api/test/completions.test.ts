@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
+import {contentHash} from '../src/local/canonical.ts';
 import {localFixture} from './local-fixture.ts';
 const definition={description:'Work',scope:[],out_of_scope:[],acceptance:[{id:'AC-1',text:'Proof',required:true},{id:'AC-optional',text:'Optional verification',required:false}],spec_ids:[],depends_on_ids:[],resource_scopes:[]};
 async function setup(t:Parameters<typeof localFixture>[0]){const f=await localFixture(t),p=(await f.write('POST','/projects',{name:'Accepted work',key:'DONE',default_ticket_type:'general'})).json().data,base='/projects/'+p.id;let i=(await f.read(base+'/instruction')).json().data;i=(await f.write('PATCH',base+'/instruction',{body:'Current rules'},i.etag)).json().data;await f.write('POST',base+'/instruction/publish',{change_note:'v1'},i.etag);
@@ -125,6 +126,26 @@ test('merged parent still rejects an accepted but unmerged local code leaf',asyn
  assert.equal(preview.eligible,false);assert.ok(preview.blockers.some((b:any)=>b.ticket_id===leaf.id&&b.reason==='MERGE_CONFIRMATION_REQUIRED'));
  const current=(await f.read('/tickets/'+parent.id)).json().data,snapshot=(await f.read('/tickets/'+parent.id+'/context')).json().data;
  const closed=await f.write('POST','/tickets/'+parent.id+'/closure',{snapshot_id:snapshot.snapshot_id,expected_descendant_signature:preview.descendant_signature,summary:'Unmerged aggregate must stay open',acceptance_results:body.acceptance_results,session_id:null},current.etag);assert.equal(closed.statusCode,409,closed.body);
+ // Seed a checked receipt for an unreachable remote. Preview must resolve
+ // the saved proof without invoking Git or requiring a working directory.
+ const repo=(await f.read('/tickets/'+leaf.id+'/context')).json().data.content.repository;
+ const receipt={id:randomUUID(),ticket_id:leaf.id,execution_id:started.execution.id,
+  result_commit:'b'.repeat(40),repository_id:repo.id,configuration_revision:repo.configuration_revision,
+  target_branch:repo.integration_branch,created_at:new Date().toISOString(),verification:{target_commit:'c'.repeat(40)}};
+ f.store.db.prepare('INSERT INTO hierarchy_events(project_id,object_id,action,actor_id,created_at,payload) VALUES (?,?,?,?,?,?)')
+  .run(p.id,leaf.id,'integration.verified',f.store.identity.owner_id,receipt.created_at,JSON.stringify({receipt,sha256:contentHash(receipt)}));
+ const cached=await f.read('/tickets/'+parent.id+'/closure-preview');
+ assert.equal(cached.statusCode,200,cached.body);
+ assert.equal(cached.json().data.eligible,true);
+ const card=(await f.read('/tickets/'+leaf.id)).json().data;
+ const revoked=await f.write('POST','/tickets/'+leaf.id+'/confirmations',{
+  snapshot_id:(await f.read('/tickets/'+leaf.id+'/context')).json().data.snapshot_id,
+  completion_id:done.json().data.completion_id,dimension:'integration',state:'revoked',
+  result_commit:'b'.repeat(40),reason:'Incorrect target',evidence:'Owner rechecked target'
+ },card.etag);
+ assert.equal(revoked.statusCode,201,revoked.body);
+ const rechecked=(await f.read('/tickets/'+parent.id+'/closure-preview')).json().data;
+ assert.ok(rechecked.blockers.some((b:any)=>b.ticket_id===leaf.id&&b.reason==='REVIEW_REQUIRED'));
 });
 
 test('Core v2 parent acceptance and rejection fixture against SQLite', async t => {
@@ -157,4 +178,37 @@ test('Core v2 parent acceptance and rejection fixture against SQLite', async t =
   const history = (await f.read(path+'/closures')).json().data;
   assert.equal(history.length, 1);
   assert.equal(history[0].valid, x.validAfterRejection);
+});
+
+test('a started code leaf keeps its own merge gate',async t=>{
+ const f=await setup(t);
+ const project=(await f.read(f.base)).json().data;
+ const configured=(await f.write('PATCH',f.base,{repository:{canonical_url:'https://example.invalid/team/repo.git',integration_branch:'phase2'}},project.etag)).json().data;
+ const parent=await f.card('Local parent');
+ const leaf=await f.card('Started child',{type:'code',parent_ticket_id:parent.id});
+ const run=await f.start(leaf,{repository_id:configured.repository.id,repository_identity_match:true,branch:'codex/started',base_commit:'a'.repeat(40),dirty:false});
+ const response=await f.write('PATCH','/tickets/'+leaf.id,{completion_gate:'work_completed'},run.ticket.etag);
+ assert.equal(response.statusCode,409,response.body);
+ assert.equal((await f.read('/tickets/'+leaf.id)).json().data.completion_gate,'merged');
+});
+
+test('standalone merge relaxation pins every field of the current receipt',async t=>{
+ const f=await setup(t);
+ const project=(await f.read(f.base)).json().data;
+ const configured=(await f.write('PATCH',f.base,{repository:{canonical_url:'https://example.invalid/team/repo.git',integration_branch:'phase2'}},project.etag)).json().data;
+ const leaf=await f.card('Standalone',{type:'code'});
+ const run=await f.start(leaf,{repository_id:configured.repository.id,repository_identity_match:true,branch:'codex/started',base_commit:'a'.repeat(40),dirty:false});
+ const path='/tickets/'+leaf.id;
+ const repo=(await f.read(path+'/context')).json().data.content.repository;
+ const receipt={id:randomUUID(),ticket_id:leaf.id,execution_id:run.execution.id,
+  result_commit:'b'.repeat(40),repository_id:repo.id,configuration_revision:repo.configuration_revision,
+  target_branch:repo.integration_branch,created_at:new Date().toISOString(),verification:{target_commit:'c'.repeat(40)}};
+ for(const mismatch of [{execution_id:randomUUID()},{repository_id:randomUUID()},
+  {configuration_revision:repo.configuration_revision+1},{target_branch:'other'},{}]){
+  const proof={...receipt,...mismatch};
+  f.store.db.prepare('INSERT INTO hierarchy_events(project_id,object_id,action,actor_id,created_at,payload) VALUES (?,?,?,?,?,?)')
+   .run(project.id,leaf.id,'integration.verified',f.store.identity.owner_id,receipt.created_at,JSON.stringify({receipt:proof,sha256:contentHash(proof)}));
+  const result=await f.write('PATCH',path,{completion_gate:'work_completed'},run.ticket.etag);
+  assert.equal(result.statusCode,Object.keys(mismatch).length?409:200,result.body);
+ }
 });

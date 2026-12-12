@@ -38,7 +38,11 @@ func (b Bridge) run(raw []byte, limit int, args ...string) ([]byte, error) {
 	if !filepath.IsAbs(b.Checkout) {
 		return nil, ErrUnavailable
 	}
-	if len(raw) > recovery.MaxBytes {
+	inputLimit := recovery.MaxBytes
+	if len(args) > 0 && args[0] == "migration" {
+		inputLimit = recovery.MigrationLimit
+	}
+	if len(raw) > inputLimit {
 		return nil, recovery.ErrLimit
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

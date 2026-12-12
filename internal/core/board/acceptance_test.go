@@ -491,3 +491,138 @@ func TestArchivedClassificationPreservesAcceptedDependency(t *testing.T) {
 	_, err = p.CaptureContext(current, testTime)
 	requireOK(t, err)
 }
+
+func TestClosureRechecksScopeAndBindsCurrentReview(t *testing.T) {
+	p := workProject(t, General)
+	parent, err := p.AddTicket(Ticket{ID: "phase", Title: "Phase"})
+	requireOK(t, err)
+	child, err := p.AddTicket(Ticket{ID: "work", Title: "Work", ParentID: parent.ID})
+	requireOK(t, err)
+	ctx := currentWork(child, "old")
+	ctx.Ancestors = []executioncontext.Ancestor{{TicketID: parent.ID, TaskVersion: parent.TaskVersion}}
+	run, ctx := startWork(t, p, child, ctx, "one")
+	done, err := p.Complete(runMatch(t, p, run), Actor{SessionID: "one"}, submissionFor(run), ctx, nil)
+	requireOK(t, err)
+	parent, err = p.Ticket(parent.ID)
+	requireOK(t, err)
+	pc := currentWork(parent, "new")
+	contexts := map[string]executioncontext.Content{parent.ID: pc, child.ID: ctx}
+	preview := func() ClosurePreview { v, e := p.PreviewClosure(parent.ID, contexts); requireOK(t, e); return v }
+	before := preview()
+	ctx.Instruction = pc.Instruction
+	ctx.Instruction.Revision++
+	ctx.Repository = currentWork(Ticket{Kind: Code}, "rules").Repository
+	contexts[child.ID] = ctx
+	after := preview()
+	if !after.Eligible || !after.AwaitingOwner || after.Signature == before.Signature {
+		t.Fatal(after)
+	}
+	if p.work.contexts.RequireCurrent(ctx, done.SnapshotID) == nil {
+		t.Fatal("execution freshness relaxed")
+	}
+	req := ClosureInput{ID: "approval", SnapshotID: capture(t, p, pc), Signature: before.Signature, Summary: "accepted", Acceptance: done.Acceptance, At: testTime.Add(time.Hour)}
+	owner := Actor{OwnerID: "owner"}
+	if _, err = p.CloseParent(ticketMatch(parent), owner, req, contexts, nil); !errors.Is(err, ErrClosureStale) {
+		t.Fatal(err)
+	}
+	changed := ctx
+	changed.Ticket.Definition.Description = "new scope"
+	contexts[child.ID] = changed
+	if v := preview(); v.Eligible || len(v.Diagnostics) != 1 || v.Diagnostics[0].State != Done || v.Diagnostics[0].Key != child.Key {
+		t.Fatal(v)
+	}
+	contexts[child.ID] = ctx
+	req.Signature = after.Signature
+	_, err = p.CloseParent(ticketMatch(parent), owner, req, contexts, nil)
+	requireOK(t, err)
+	c, err := p.Closure(parent.ID, req.ID)
+	requireOK(t, err)
+	if !c.Valid {
+		t.Fatal(c)
+	}
+}
+
+func TestClosureReportsEachUnfinishedDescendant(t *testing.T) {
+	p := workProject(t, General)
+	for _, x := range []Ticket{{ID: "root", Title: "Root"}, {ID: "branch", Title: "Branch", ParentID: "root"}, {ID: "leaf", Title: "Leaf", ParentID: "branch"}, {ID: "sibling", Title: "Sibling", ParentID: "root"}} {
+		_, err := p.AddTicket(x)
+		requireOK(t, err)
+	}
+	v, err := p.PreviewClosure("root", nil)
+	requireOK(t, err)
+	if v.AwaitingOwner || v.Eligible || len(v.Diagnostics) != 3 {
+		t.Fatal(v)
+	}
+	for _, d := range v.Diagnostics {
+		if d.Key == "" || d.Action == "" || d.Explanation == "" || (d.Reason != reasonDependencyNotDone && d.Reason != reasonChildClosureRequired) {
+			t.Fatal(d)
+		}
+	}
+}
+
+func TestRelaxedParentGatePreservesChildPolicy(t *testing.T) {
+	for _, gate := range []CompletionGate{WorkCompleted, Merged} {
+		p := workProject(t, Code)
+		parent, err := p.AddTicket(Ticket{ID: "phase", Title: "Phase", Kind: General, CompletionGate: Merged})
+		requireOK(t, err)
+		child, err := p.AddTicket(Ticket{ID: "work", Title: "Work", ParentID: parent.ID, CompletionGate: gate})
+		requireOK(t, err)
+		ctx := currentWork(child, "rules")
+		ctx.Ancestors = []executioncontext.Ancestor{{TicketID: parent.ID, TaskVersion: parent.TaskVersion}}
+		run, ctx := startWork(t, p, child, ctx, "one")
+		done, err := p.Complete(runMatch(t, p, run), Actor{SessionID: "one"}, codeSubmission(run), ctx, &testResultEvidence{})
+		requireOK(t, err)
+		parent, err = p.Ticket(parent.ID)
+		requireOK(t, err)
+		preview := func() ClosurePreview {
+			v, e := p.PreviewClosure(parent.ID, map[string]executioncontext.Content{child.ID: ctx})
+			requireOK(t, e)
+			return v
+		}
+		before := preview()
+		if before.Eligible != (gate == Merged) {
+			t.Fatal(before)
+		}
+		if _, err = p.RemoveParentMergeRequirement(ticketMatch(parent), Actor{SessionID: "one"}, "no deployment"); !errors.Is(err, ErrForbidden) {
+			t.Fatal(err)
+		}
+		if _, err = p.RemoveParentMergeRequirement(ticketMatch(parent), Actor{OwnerID: " "}, "local"); !errors.Is(err, ErrForbidden) {
+			t.Fatal("blank owner accepted", err)
+		}
+		owner := Actor{OwnerID: "owner"}
+		next, err := p.RemoveParentMergeRequirement(ticketMatch(parent), owner, "local work accepted")
+		requireOK(t, err)
+		if after := preview(); !after.Eligible || before.Signature == after.Signature || next.State != InProgress {
+			t.Fatal(after)
+		}
+		if gate == Merged {
+			child, err = p.Ticket(child.ID)
+			requireOK(t, err)
+			requireOK(t, p.ConfirmDelivery(ticketMatch(child), owner, DeliveryInput{ID: "revoke", CompletionID: done.ID, SnapshotID: done.SnapshotID, Dimension: Integration, State: "revoked", Reason: "invalid proof", Evidence: "check", At: done.SubmittedAt}, ctx))
+			if preview().Eligible {
+				t.Fatal("revocation ignored")
+			}
+		}
+	}
+}
+
+func TestClosureReasons(t *testing.T) {
+	raw, err := os.ReadFile("../../../api/compat/closure-reasons.json")
+	requireOK(t, err)
+	var codes []ClosureReason
+	requireOK(t, json.Unmarshal(raw, &codes))
+	if len(codes) != len(closureMessages) {
+		t.Fatal(codes)
+	}
+	for _, code := range codes {
+		m := closureMessages[code]
+		if m[0] == "" || m[1] == "" {
+			t.Fatal(code)
+		}
+	}
+	for err, want := range map[error]ClosureReason{executioncontext.ErrNotFound: reasonResultMissing, executioncontext.ErrChecksum: reasonChecksumMismatch, executioncontext.ErrTooLarge: reasonContextTooLarge, errors.New("private"): reasonValidationFailed} {
+		if got := closureReason(err); got != want {
+			t.Fatal(got)
+		}
+	}
+}

@@ -89,3 +89,32 @@ export function registerContext(app:FastifyInstance,store:Store,clock:()=>number
   return {current:prepare,assertCurrent(target:Card,snapshotId:string){const row=db.prepare('SELECT sha256 FROM context_snapshots WHERE id=? AND ticket_id=?').get(snapshotId,target.id);if(!row)throw new CommandError(404,'NOT_FOUND');const current=prepare(target);if(row.sha256!==current.hash)throw new CommandError(409,'CONTEXT_STALE');return current.value;}};
 
 }
+
+// Completed general work is bound to the task, accepted dependencies and
+// publication identities. Do not apply this rule to a running execution.
+export function closureContext(store:Store,card:Card,snapshotId:string,current:{value:Content;hash:string}){
+ const row=store.db.prepare('SELECT content,sha256 FROM context_snapshots WHERE id=? AND ticket_id=?').get(snapshotId,card.id);
+ if(!row)throw new CommandError(409,'RESULT_MISSING');
+ const past=JSON.parse(String(row.content)) as Content;
+ if(contentHash(past)!==row.sha256)throw new CommandError(409,'CHECKSUM_MISMATCH');
+ if(current.hash===row.sha256)return;
+ const now=current.value;
+ if(card.type==='general'){
+  const advance=(a:Publication,b:Publication)=>b.revision>a.revision?b:a;
+  past.instruction=advance(past.instruction,now.instruction);
+  past.default_instruction=advance(past.default_instruction,now.default_instruction);
+  past.specs=past.specs.map((s,i)=>{
+   const next=now.specs[i];
+   return next?.id===s.id&&next.revision>s.revision?next:s;
+  });
+  if(past.repository===null)past.repository=now.repository;
+ }
+ for(const [i,old] of past.ancestors.entries()){
+  const next=now.ancestors[i];
+  if(next?.ticket_id!==old.ticket_id||next.task_version!==old.task_version+1)continue;
+  const proof=store.db.prepare(`SELECT 1 FROM hierarchy_events WHERE object_id=? AND action='ticket.merge_requirement_removed'
+   AND json_extract(payload,'$.previous_task_version')=? AND json_extract(payload,'$.task_version')=?`).get(old.ticket_id,old.task_version,next.task_version);
+  if(proof)old.task_version=next.task_version;
+ }
+ if(contentHash(past)!==current.hash)throw new CommandError(409,'CONTEXT_STALE');
+}

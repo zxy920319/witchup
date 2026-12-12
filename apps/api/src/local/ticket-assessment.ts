@@ -1,3 +1,4 @@
+import {messages,reasonFor,type Blocker} from './closure-blockers.ts';
 import {contentHash} from './canonical.ts';
 import {randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
@@ -27,6 +28,8 @@ const candidateSchema=assessmentRequestSchemas.report.properties.completion_cand
 export const assessmentSchema={type:'object',additionalProperties:false,required:['id','etag','ticket_id','task_version','required','passed','waived','percent','criteria','remaining_gates','disposition','user_close'],properties:{
  evidence_signature:{type:'string',pattern:'^[a-f0-9]{64}$'},completion_candidate:{anyOf:[candidateSchema,{type:'null'}]},id:uuid,etag:text(256),ticket_id:uuid,task_version:version,required:{type:'integer',minimum:0},passed:{type:'integer',minimum:0},waived:{type:'integer',minimum:0},percent:{type:['integer','null'],minimum:0,maximum:100},
  criteria:{type:'array',maxItems:200,items:{type:'object',additionalProperties:false,required:['id','text','required','status','evidence','session_id','observed_at','verification_source','waiver'],properties:{id:text(200),text:text(200000),required:{type:'boolean'},verification:{enum:['agent','human']},status:{enum:['unverified','pass','fail','awaiting_human','waived']},evidence:{type:['string','null'],maxLength:200000},session_id:{type:['string','null'],format:'uuid'},observed_at:{type:['string','null'],format:'date-time'},verification_source:{enum:['session_reported','owner_confirmed',null]},waiver:{type:['object','null'],additionalProperties:false,required:['reason','created_at'],properties:{reason:text(),created_at:{type:'string',format:'date-time'}}}}}},
+ child_blockers:{type:'array',items:{type:'object',additionalProperties:false,required:['ticket_id','key','state','reason','explanation','action'],
+  properties:{ticket_id:uuid,key:text(),state:text(),reason:text(),explanation:text(),action:text()}}},
  remaining_gates:{type:'array',items:{type:'string'}},disposition:{enum:['active','completed','completed_with_waivers','user_closed','cancelled']},user_close:{type:['object','null'],additionalProperties:false,required:['reason','created_at'],properties:{reason:text(),created_at:{type:'string',format:'date-time'}}}
 }};
 export const assessmentResponseSchema={type:'object',additionalProperties:false,required:['data','meta'],properties:{data:assessmentSchema,meta:{$ref:'Meta#'}}};
@@ -58,6 +61,28 @@ export function assessmentFor(store:Store,ticketId:string){
 }
 export function registerTicketAssessment(app:FastifyInstance,store:Store,clock:()=>number,h:ReturnType<typeof registerHierarchy>,context:ReturnType<typeof registerContext>,execution:ReturnType<typeof registerExecutions>,completions:ReturnType<typeof registerCompletions>){
  const {db}=store,now=()=>new Date(clock()).toISOString();
+ // The CLI prints this response directly. Recompute pending child gates
+ // from the same preview used by finalizeClosure, never from a stale event.
+ function assessment(id:string){
+  const view=assessmentFor(store,id),parent=h.cardById(id);
+  if(['done','cancelled'].includes(parent.state)||!db.prepare('SELECT 1 FROM tickets WHERE parent_ticket_id=? LIMIT 1').get(id))return view;
+  const children=h.cards(parent.project_id);
+  let blockers:Blocker[];
+  try{blockers=completions.preview(parent,children).blockers;}
+  catch(e){if(!(e instanceof CommandError))throw e;blockers=[{ticket_id:id,reason:reasonFor(e)}];}
+  const child_blockers=blockers.map(({ticket_id,reason})=>{
+   const t=children.get(ticket_id)!;
+   const [explanation,action]=messages[reason];
+   return {ticket_id,key:t.key,state:t.state,reason,explanation,action};
+  });
+  const gates=view.remaining_gates.filter(g=>g!=='CHILDREN_NOT_COMPLETE');
+  if(child_blockers.length)gates.push('CHILDREN_NOT_COMPLETE');
+  else {
+   try{assertOwnerAcceptance(store,parent,view.criteria.filter(i=>i.required).map(i=>i.id),view.evidence_signature,'PARENT_USER_ACCEPTANCE_REQUIRED');}
+   catch(e){if(!(e instanceof CommandError))throw e;if(!gates.includes(e.message))gates.push(e.message);}
+  }
+  return {...view,remaining_gates:gates,child_blockers};
+ }
  function current(request:FastifyRequest,id:string,taskVersion:number){const c=h.cardById(id);match(request,c.etag);execution.guard(c,c.assignment_epoch);if(c.task_version!==taskVersion)throw new CommandError(409,'CONTEXT_STALE');if(['done','cancelled'].includes(c.state))throw new CommandError(409,'TICKET_CLOSED');return c;}
  function reassessAncestors(request:FastifyRequest,c:Card){let parent=c.parent_ticket_id;const seen=new Set<string>();while(parent&&!seen.has(parent)){seen.add(parent);const p=h.cardById(parent);if(['todo','in_progress'].includes(p.state)){try{tryComplete(request,p);}catch(error){if(error instanceof CommandError){h.audit(p.project_id,p.id,'assessment.pending',{task_version:p.task_version,code:error.message,created_at:now()});}else throw error;}}parent=p.parent_ticket_id;}}
  function tryComplete(request:FastifyRequest,c:Card){
@@ -77,18 +102,25 @@ export function registerTicketAssessment(app:FastifyInstance,store:Store,clock:(
   const waivedIds=view.criteria.filter(i=>i.status==='waived').map(i=>i.id),items:Criterion[]=view.criteria.map(i=>({id:i.id,status:i.status==='pass'?'pass':i.status==='waived'?'not_run':'fail',evidence:i.status==='waived'?'User waived: '+i.waiver?.reason:i.evidence??'Not verified'}));
   try{completions.finalizeExecution(request,e.id,{expected_assignment_epoch:e.assignment_epoch,snapshot_id:saved.snapshot_id!,summary:candidate.summary,acceptance_results:items,result:candidate.result},waivedIds,true);}catch(error){if(error instanceof CommandError&&[409,422,403].includes(error.status)){h.audit(c.project_id,c.id,'assessment.pending',{task_version:c.task_version,code:error.message,created_at:now()});return;}throw error;}
  }
- app.get<{Params:{id:string}}>('/tickets/:id/assessment',{schema:{params,response:{200:assessmentResponseSchema}}},async(request,reply)=>{try{return {data:assessmentFor(store,request.params.id),meta:{request_id:request.id}};}catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message);throw error;}});
+ app.get<{Params:{id:string}}>('/tickets/:id/assessment',{schema:{params,response:{200:assessmentResponseSchema}}},async(request,reply)=>{try{
+  db.exec('BEGIN');
+  try{
+   const data=assessment(request.params.id);
+   db.exec('COMMIT');
+   return {data,meta:{request_id:request.id}};
+  }catch(error){db.exec('ROLLBACK');throw error;}
+ }catch(error){if(error instanceof CommandError)return reject(reply,error.status,error.message);throw error;}});
  app.post<{Params:{id:string};Body:{session_id:string|null;task_version:number;snapshot_id:string;criteria:CriterionReport[];expected_evidence_signature?:string;completion_candidate?:Candidate}}>('/tickets/:id/assessment-reports',{schema:{params,body:assessmentRequestSchemas.report,response:{201:assessmentResponseSchema}}},async(request,reply)=>command(store,request,reply,201,()=>{
   const input=request.body,c=current(request,request.params.id,input.task_version),actor=agentActor(request);if(actor&&input.session_id!==actor.sessionId)throw new CommandError(403,'FORBIDDEN');if(input.session_id)ticketSessions(store).assertParticipant(c.id,input.session_id);context.assertCurrent(c,input.snapshot_id);if(input.expected_evidence_signature&&input.expected_evidence_signature!==evidenceSignature(store,c))throw new CommandError(409,'EVIDENCE_CHANGED');
   if(new Set(input.criteria.map(i=>i.criterion_id)).size!==input.criteria.length||input.criteria.some(i=>!i.evidence.trim()||!c.definition.acceptance.some(ac=>ac.id===i.criterion_id)))throw new CommandError(422,'VALIDATION_FAILED');
   if(input.completion_candidate){const e=db.prepare('SELECT record,session_id FROM executions WHERE id=? AND ticket_id=?').get(input.completion_candidate.execution_id,c.id);if(!e)throw new CommandError(404,'NOT_FOUND');if(actor&&e.session_id!==actor.sessionId)throw new CommandError(403,'FORBIDDEN');if(JSON.parse(String(e.record)).state!=='active')throw new CommandError(409,'EXECUTION_ENDED');if(!db.prepare('SELECT 1 FROM execution_acks WHERE execution_id=? AND snapshot_id=?').get(input.completion_candidate.execution_id,input.snapshot_id))throw new CommandError(409,'CONTEXT_STALE');}
-  h.audit(c.project_id,c.id,'assessment.reported',{task_version:c.task_version,criteria:input.criteria,verification_source:actor?'session_reported':'owner_confirmed',evidence_signature:input.completion_candidate?contentHash({execution_id:input.completion_candidate.execution_id,result:input.completion_candidate.result}):evidenceSignature(store,c),created_at:now(),snapshot_id:input.snapshot_id,...(input.completion_candidate?{candidate:input.completion_candidate}:{})});tryComplete(request,c);reassessAncestors(request,c);return assessmentFor(store,c.id);
+  h.audit(c.project_id,c.id,'assessment.reported',{task_version:c.task_version,criteria:input.criteria,verification_source:actor?'session_reported':'owner_confirmed',evidence_signature:input.completion_candidate?contentHash({execution_id:input.completion_candidate.execution_id,result:input.completion_candidate.result}):evidenceSignature(store,c),created_at:now(),snapshot_id:input.snapshot_id,...(input.completion_candidate?{candidate:input.completion_candidate}:{})});tryComplete(request,c);reassessAncestors(request,c);return assessment(c.id);
  }));
  app.post<{Params:{id:string};Body:{task_version:number;criterion_ids:string[];reason:string}}>('/tickets/:id/acceptance-waivers',{schema:{params,body:assessmentRequestSchemas.waiver,response:{200:assessmentResponseSchema}}},async(request,reply)=>command(store,request,reply,200,()=>{
-  if(agentActor(request))throw new CommandError(403,'FORBIDDEN');const input=request.body,c=current(request,request.params.id,input.task_version);if(!input.reason.trim()||input.criterion_ids.some(id=>!c.definition.acceptance.some(ac=>ac.id===id)))throw new CommandError(422,'VALIDATION_FAILED');h.audit(c.project_id,c.id,'assessment.waived',{task_version:c.task_version,criterion_ids:input.criterion_ids,reason:input.reason,verification_source:'owner_confirmed',created_at:now()});tryComplete(request,c);reassessAncestors(request,c);return assessmentFor(store,c.id);
+  if(agentActor(request))throw new CommandError(403,'FORBIDDEN');const input=request.body,c=current(request,request.params.id,input.task_version);if(!input.reason.trim()||input.criterion_ids.some(id=>!c.definition.acceptance.some(ac=>ac.id===id)))throw new CommandError(422,'VALIDATION_FAILED');h.audit(c.project_id,c.id,'assessment.waived',{task_version:c.task_version,criterion_ids:input.criterion_ids,reason:input.reason,verification_source:'owner_confirmed',created_at:now()});tryComplete(request,c);reassessAncestors(request,c);return assessment(c.id);
  }));
  app.post<{Params:{id:string};Body:{task_version:number;reason:string}}>('/tickets/:id/user-close',{schema:{params,body:assessmentRequestSchemas.close,response:{200:assessmentResponseSchema}}},async(request,reply)=>command(store,request,reply,200,()=>{
-  if(agentActor(request))throw new CommandError(403,'FORBIDDEN');const input=request.body,c=current(request,request.params.id,input.task_version);if(!input.reason.trim())throw new CommandError(422,'VALIDATION_FAILED');h.audit(c.project_id,c.id,'assessment.user_closed',{task_version:c.task_version,reason:input.reason,verification_source:'owner_confirmed',created_at:now()});c.state='cancelled';c.board_column='todo';c.row_version++;h.save(c);h.invalidate(c.parent_ticket_id,h.cards(c.project_id));return assessmentFor(store,c.id);
+  if(agentActor(request))throw new CommandError(403,'FORBIDDEN');const input=request.body,c=current(request,request.params.id,input.task_version);if(!input.reason.trim())throw new CommandError(422,'VALIDATION_FAILED');h.audit(c.project_id,c.id,'assessment.user_closed',{task_version:c.task_version,reason:input.reason,verification_source:'owner_confirmed',created_at:now()});c.state='cancelled';c.board_column='todo';c.row_version++;h.save(c);h.invalidate(c.parent_ticket_id,h.cards(c.project_id));return assessment(c.id);
  }));
  return {reassess(request:FastifyRequest,ticketId:string){const c=h.cardById(ticketId);if(['todo','in_progress'].includes(c.state))tryComplete(request,c);reassessAncestors(request,c);}};
 }

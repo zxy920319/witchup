@@ -31,7 +31,7 @@ type bundle struct {
 
 func hash(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
 
-// apply consumes only canonical bytes from ValidateBundle. Never merge with
+// apply consumes only canonical bytes from ValidateMigration. Never merge with
 // a populated workspace, including when two trial imports overlap.
 func apply(ctx context.Context, pool *pgxpool.Pool, raw []byte) error {
 	var b bundle
@@ -112,11 +112,11 @@ func run() error {
 	}
 	bridge := legacy.Bridge{Checkout: root}
 	transfer := recovery.Transfer{Graph: legacy.MigrationBridge{Bridge: bridge}, Decode: bridge.Decode}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, recovery.MaxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, recovery.MigrationLimit+1))
 	if err != nil {
 		return err
 	}
-	data, preview, err := transfer.ValidateBundle(raw)
+	data, preview, err := transfer.ValidateMigration(raw)
 	if err != nil {
 		return errors.New("bundle validation failed (schema, limits, references, hashes or Node runtime)")
 	}

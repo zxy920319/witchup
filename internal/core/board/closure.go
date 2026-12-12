@@ -60,7 +60,14 @@ type Closure struct {
 	Valid             bool
 	TaskVersion       uint64
 }
+type ClosureBlocker struct {
+	TicketID, Key       string
+	State               State
+	Reason              ClosureReason
+	Explanation, Action string
+}
 type ClosurePreview struct {
+	Diagnostics             []ClosureBlocker
 	Signature               string
 	AwaitingOwner, Eligible bool
 	Blockers                []string
@@ -116,8 +123,17 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 	var out ClosurePreview
 	h := sha256.New()
 	enc := json.NewEncoder(h)
+	if err := enc.Encode([]any{parent.ID, parent.TaskVersion, parent.CompletionGate}); err != nil {
+		return ClosurePreview{}, err
+	}
 	leaves, activeChildren, codeLeaves := 0, 0, 0
 	ready := true
+	active := map[string]bool{}
+	for _, run := range p.work.executions {
+		if run.State == ExecutionActive {
+			active[run.Binding.TicketID] = true
+		}
+	}
 	queue := []string{id}
 	for len(queue) > 0 {
 		root := queue[0]
@@ -133,38 +149,83 @@ func (p *Project) previewClosure(id string, contexts map[string]executioncontext
 				ready = ready && t.State == Done
 			}
 			// Stable order and versioned identities prevent accepting an older preview.
-			if err := enc.Encode([]any{key, root, t.Version, t.TaskVersion, t.State, t.CompletionID, t.ClosureID}); err != nil {
+			if err := enc.Encode([]any{key, root, t.CompletionGate, t.Version, t.TaskVersion, t.State, t.CompletionID, t.ClosureID}); err != nil {
 				return ClosurePreview{}, err
+			}
+			if len(children[key]) > 0 {
+				queue = append(queue, key)
+			} else {
+				leaves++
+				if t.Kind == Code {
+					codeLeaves++
+				}
+			}
+			if active[key] {
+				out.block(t, reasonActiveExecution)
+				continue
+			}
+			if t.State != Done {
+				if len(children[key]) > 0 {
+					out.block(t, reasonChildClosureRequired)
+				} else {
+					out.block(t, reasonDependencyNotDone)
+				}
+				continue
 			}
 			var snapshot string
 			if len(children[key]) > 0 {
-				queue = append(queue, key)
-				if t.ClosureValid {
-					snapshot = p.work.closures[t.ClosureID].SnapshotID
+				if !t.ClosureValid {
+					out.block(t, reasonChildClosureRequired)
+					continue
 				}
+				snapshot = p.work.closures[t.ClosureID].SnapshotID
 			} else {
-				leaves++
 				done := p.work.completions[t.CompletionID]
 				snapshot = done.SnapshotID
 				if t.Kind == Code {
-					codeLeaves++
 					view := p.deliveryView(done, deliveryTarget(contexts[key].Repository))
-					if view.Validity == "review_required" || parent.CompletionGate == Merged && (!done.IntegrationVerified || view.Integration.Source != "git_verified") {
-						out.Blockers = append(out.Blockers, key)
+					if view.Validity == "review_required" {
+						out.block(t, reasonReviewRequired)
+						continue
+					}
+					requireMerge := t.CompletionGate == Merged
+					for ancestor := root; ancestor != ""; ancestor = p.tickets[ancestor].ParentID {
+						requireMerge = requireMerge || p.tickets[ancestor].CompletionGate == Merged
+						if ancestor == id {
+							break
+						}
+					}
+					if requireMerge && (!done.IntegrationVerified || view.Integration.Source != "git_verified") {
+						out.block(t, reasonMergeConfirmationRequired)
 						continue
 					}
 				}
 			}
 			ctx := contexts[key]
-			if t.State != Done || snapshot == "" || p.ticketHasActive(key) || p.checkContext(t, ctx) != nil || p.work.contexts.RequireCurrent(ctx, snapshot) != nil {
-				out.Blockers = append(out.Blockers, key)
+			if snapshot == "" {
+				out.block(t, reasonResultMissing)
+				continue
+			}
+			if err := p.checkContext(t, ctx); err != nil {
+				out.block(t, closureReason(err))
+				continue
+			}
+			hash, err := p.work.contexts.ClosureHash(ctx, snapshot)
+			if err != nil {
+				out.block(t, closureReason(err))
+				continue
+			}
+			if err := enc.Encode(hash); err != nil {
+				return ClosurePreview{}, err
 			}
 		}
 	}
 	out.Signature = fmt.Sprintf("%x", h.Sum(nil))
 	out.AwaitingOwner = parent.State != Done && activeChildren > 0 && ready
-	if leaves == 0 || parent.CompletionGate == Merged && parent.Kind != Code && codeLeaves == 0 {
-		out.Blockers = append(out.Blockers, id)
+	if leaves == 0 {
+		out.block(parent, reasonNoEffectiveLeaves)
+	} else if parent.CompletionGate == Merged && parent.Kind != Code && codeLeaves == 0 {
+		out.block(parent, reasonMergeConfirmationRequired)
 	}
 	out.Eligible = out.AwaitingOwner && (parent.State == Todo || parent.State == InProgress) && len(out.Blockers) == 0
 	return out, nil
@@ -242,4 +303,37 @@ func (p *Project) CloseParent(match TicketMatch, actor Actor, in ClosureInput, c
 	record.Valid = true
 	record.Acceptance = slices.Clone(record.Acceptance)
 	return record, nil
+}
+
+// RemoveParentMergeRequirement changes the parent's policy only. The task
+// definition and accepted child outputs keep their original versions.
+// Versioned previews still become stale and the event records both gates.
+func (p *Project) RemoveParentMergeRequirement(match TicketMatch, actor Actor, reason string) (Ticket, error) {
+	p.work.mu.Lock()
+	defer p.work.mu.Unlock()
+	if !hasText(actor.OwnerID) || actor.SessionID != "" {
+		return Ticket{}, ErrForbidden
+	}
+	t, err := p.matchTicket(match)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if p.details.Archived || p.ticketVisible(t) != nil {
+		return Ticket{}, ErrArchived
+	}
+	if t.CompletionGate != Merged || !hasText(reason) || (t.State != Todo && t.State != InProgress) {
+		return Ticket{}, ErrInvalid
+	}
+	for id := t.ParentID; id != ""; id = p.tickets[id].ParentID {
+		if p.tickets[id].State == Cancelled || p.tickets[id].State == Done {
+			return Ticket{}, ErrInvalidScope
+		}
+	}
+	for _, child := range p.tickets {
+		if child.ParentID == t.ID {
+			t.CompletionGate = WorkCompleted
+			return p.saveExecutionTicket(t, "ticket.merge_requirement_removed", "merged -> work_completed: "+reason), nil
+		}
+	}
+	return Ticket{}, ErrParentNotExecutable
 }

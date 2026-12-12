@@ -26,10 +26,30 @@ SELECT workspace_id,(record->>'id')::uuid,record->>'key',record->>'name',record-
        (record->>'created_at')::timestamptz
 FROM legacy_records WHERE collection='projects';
 
+-- Keep the source card in legacy_records. Project started work onto
+-- visible ancestors without manufacturing an owner decision or closure.
+WITH RECURSIVE cards AS (
+ SELECT workspace_id, (record->>'project_id')::uuid project_id,
+        (record->>'id')::uuid id, (record->>'parent_ticket_id')::uuid parent_id,
+        record->>'state' state, record->>'active_execution_id' active,
+        (record->>'row_version')::bigint version,
+        (record->>'assignment_epoch')::bigint epoch,
+        NOT (record->>'archived')::boolean AND record->>'state'<>'cancelled' effective
+ FROM legacy_records WHERE collection='tickets'
+), started(workspace_id,project_id,id) AS (
+ SELECT workspace_id,project_id,parent_id FROM cards
+ WHERE effective AND parent_id IS NOT NULL AND (state IN ('done','in_progress') OR active IS NOT NULL)
+ UNION
+ SELECT p.workspace_id,p.project_id,p.parent_id FROM started s
+ JOIN cards p USING(workspace_id,project_id,id)
+ WHERE p.effective AND p.parent_id IS NOT NULL
+)
 INSERT INTO ticket_work (workspace_id,project_id,id,row_version,assignment_epoch,state)
-SELECT workspace_id,(record->>'project_id')::uuid,(record->>'id')::uuid,
-       (record->>'row_version')::bigint,(record->>'assignment_epoch')::bigint,CASE WHEN record->>'active_execution_id' IS NOT NULL THEN 'blocked' ELSE record->>'state' END
-FROM legacy_records WHERE collection='tickets';
+SELECT workspace_id,project_id,id,version,epoch,
+       CASE WHEN active IS NOT NULL THEN 'blocked'
+            WHEN effective AND state IN ('todo','backlog') AND s.id IS NOT NULL THEN 'in_progress'
+            ELSE state END
+FROM cards LEFT JOIN started s USING(workspace_id,project_id,id);
 
 INSERT INTO legacy_ticket_links
 SELECT workspace_id,(record->>'project_id')::uuid,(record->>'id')::uuid,(record->>'parent_ticket_id')::uuid
