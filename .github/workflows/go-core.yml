@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test internal/adapters/legacy/credential-scan.test.mjs
+      - run: node --test internal/adapters/legacy/credential-scan.test.mjs internal/adapters/legacy/migration-history.test.mjs
       - name: Import an offline SQLite fixture into PostgreSQL
         env:
           WITCHUP_TEST_EXPORT: '1'

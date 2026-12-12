@@ -7,7 +7,7 @@ import {projectEffectDelivery} from './export-delivery.ts';
 type Selection={projectIds:Set<string>;sessionIds:Set<string>;agentIds:Set<string>;projectOnly:boolean};
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 /** Historical projections never return native receipts or insert operational replay rows. */
-export function readExportHistory(store:Store,payload:ExportPayload,selection:Selection,add:(collection:string,value:any)=>any){
+export function readExportHistory(store:Store,payload:ExportPayload,selection:Selection,add:(collection:string,value:any)=>any,resolveClaim?:import("./export-derived.ts").ClaimResolver){
  const {db,identity}=store,{projectIds,sessionIds,agentIds,projectOnly}=selection,sessions=JSON.stringify([...sessionIds]);
  const ids=new Set<string>([...projectIds,...sessionIds,...agentIds]);for(const rows of Object.values(payload))for(const row of rows)if(typeof row.id==='string')ids.add(row.id);
  for(const row of db.prepare('SELECT collection,record FROM recovery_history ORDER BY rowid').iterate()){
@@ -33,5 +33,5 @@ export function readExportHistory(store:Store,payload:ExportPayload,selection:Se
   add('idempotency_history',{principal_id:parts[1],session_id:methodAt===3?parts[2]:null,source_workspace_id:parts[0],method:parts[methodAt],route,key:row.key,body_sha256:row.input_hash,response_status:null,resource_kind:route.split('/')[1]??'local',resource_id:resource,created_at:typeof row.created_at==='string'?row.created_at:null});
  }
  for(const artifact of derivedArtifacts(payload))add('artifacts',artifact);
- for(const assignment of derivedAssignments(payload,id=>{const historical=db.prepare('SELECT record FROM historical_principals WHERE id=?').get(id);return id===identity.owner_id?'owner':historical?JSON.parse(String(historical.record)).kind:'agent';}))add('assignment_history',assignment);
+ for(const assignment of derivedAssignments(payload,id=>{const historical=db.prepare('SELECT record FROM historical_principals WHERE id=?').get(id);return id===identity.owner_id?'owner':historical?JSON.parse(String(historical.record)).kind:'agent';},resolveClaim))add('assignment_history',assignment);
 }

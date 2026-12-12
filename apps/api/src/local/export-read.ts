@@ -14,7 +14,7 @@ export type ExportPayload=Record<string,any[]>;
 function parse(value:unknown){try{return JSON.parse(String(value));}catch{throw new CommandError(422,'CHECKSUM_MISMATCH');}}
 function checked(row:Row){const record=parse(row.record);if(row.sha256!==undefined&&row.sha256!==null&&contentHash(record)!==row.sha256)throw new CommandError(422,'CHECKSUM_MISMATCH');return record;}
 /** Synchronous read transaction: never await a codec, HTTP or provider with this snapshot open. */
-export function readExportSnapshot(store:Store,projectId?:string){
+export function readExportSnapshot(store:Store,projectId?:string,resolveClaim?:import("./export-derived.ts").ClaimResolver){
  const {db,identity}=store,collections=Object.keys((exportSchemas.ExportPayload as any).properties),payload:ExportPayload=Object.fromEntries(collections.map(name=>[name,[]])),images:{metadata:Row;bytes:Buffer}[]=[];
  let bytes=0,objects=0;const projectIds=new Set<string>(),ticketIds=new Set<string>(),sessionIds=new Set<string>(),agentIds=new Set<string>();
  const rows=(sql:string,...args:any[]):Iterable<Row>=>db.prepare(sql).iterate(...args) as Iterable<Row>;
@@ -68,7 +68,7 @@ export function readExportSnapshot(store:Store,projectId?:string){
   for(const r of rows('SELECT sequence,project_id,object_id,action,actor_id,created_at,payload FROM hierarchy_events WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY sequence',ids))add('hierarchy_events',{...r,payload:parse(r.payload)});
   for(const r of rows('SELECT project_id,sequence,started_at FROM project_activity_state WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id',ids))add('activity_boundaries',r);
   for(const r of rows('SELECT project_id,sequence,id,object_type,object_id,kind,before_version,after_version,created_at,actor_id,request_id,source,operation,payload FROM project_activity WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id,sequence',ids))add('events',{...r,payload:parse(r.payload)});
-  readExportHistory(store,payload,{projectIds,sessionIds,agentIds,projectOnly:!!projectId},add);
+  readExportHistory(store,payload,{projectIds,sessionIds,agentIds,projectOnly:!!projectId},add,resolveClaim);
   // Current local identity is metadata only; cookies, token verifiers, grants and leases are not read.
   const local=db.prepare('SELECT locale FROM local_identity WHERE singleton=1').get()!;
   add('workspaces',{id:identity.workspace_id,name:'Personal workspace',timezone:'UTC',owner_principal_id:identity.owner_id,next_event_sequence:payload.activity_boundaries!.reduce((max,v)=>Math.max(max,v.sequence),0)+1,locale:local.locale});

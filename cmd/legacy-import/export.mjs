@@ -1,4 +1,5 @@
 // Input must be an offline SQLite backup, never the running service's database.
+import {historicalClaims} from '../../internal/adapters/legacy/migration-history.mjs';
 import {containsCredential} from '../../internal/adapters/legacy/credential-scan.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
@@ -26,7 +27,7 @@ function snapshot(path) {
     }
     if (orphans.length) return {orphans};
     const identity = db.prepare('SELECT owner_id,workspace_id FROM local_identity WHERE singleton=1').get();
-    const result = readExportSnapshot({db,identity});
+    const result = readExportSnapshot({db,identity},undefined,historicalClaims);
     // Catch rows omitted by project-scoped joins even on schemas without a physical FK.
     const tables = ['projects','tickets','attachments','specs','spec_revisions',
       'instructions','instruction_revisions','project_activity','project_references','executions'];
@@ -54,7 +55,7 @@ try {
   } else {
     if (containsCredential(payload)) throw new Error('credential');
     await validateExportImages(images);
-    validateImportGraph(payload);
+    validateImportGraph(payload,historicalClaims);
     process.stdout.write(JSON.stringify(exportBundle(payload,new Date().toISOString())));
   }
 } catch (error) {

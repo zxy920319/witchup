@@ -10,7 +10,7 @@ export type ImportGraph={projects:Map<string,RecordValue>;tickets:Map<string,Rec
 const invalid=(field:string):never=>{throw new CommandError(422,'VALIDATION_FAILED',{field:field.slice(0,200)});};
 const mismatch=(field:string):never=>{throw new CommandError(422,'CHECKSUM_MISMATCH',{field:field.slice(0,200)});};
 /** Validate persisted facts and historical versions; never mistake today's scope for an old snapshot's scope. */
-export function validateImportGraph(p:ExportPayload):ImportGraph{
+export function validateImportGraph(p:ExportPayload,resolveClaim?:import("./export-derived.ts").ClaimResolver):ImportGraph{
  validateImportStructure(p);
  function index(collection:string,key='id',aliases=false){const map=new Map<string,RecordValue>();for(const row of p[collection]!){const id=String(row[key]);if(map.has(id)){if(aliases&&contentHash(map.get(id))===contentHash(row))continue;invalid(collection+'.'+key);}map.set(id,row);}return map;}
  const projects=index('projects'),nodes=index('nodes'),tickets=index('tickets'),specs=index('specs'),instructions=index('instructions','project_id'),agents=index('agents'),sessions=index('sessions'),principals=index('principals'),workspaces=index('workspaces'),attachments=index('attachments'),retros=index('retrospectives'),candidates=index('knowledge_candidates'),snapshots=index('contexts'),executions=index('executions'),completions=index('completions'),closures=index('closures'),confirmations=index('confirmations'),decisions=index('decisions'),sources=index('spec_import_sources'),requests=index('provider_requests'),effects=index('provider_effects'),deliveries=index('deliveries');
@@ -132,6 +132,6 @@ export function validateImportGraph(p:ExportPayload):ImportGraph{
  for(const e of p.hierarchy_events!){project(e.project_id,'hierarchy_events.project_id');principal(e.actor_id,'hierarchy_events.actor_id');if(['integration.verified','pull_request.updated'].includes(e.action)){const record=e.action==='integration.verified'?e.payload.receipt:e.payload.record;if(!record||record.ticket_id!==e.object_id||ticket(record.ticket_id).project_id!==e.project_id)invalid('hierarchy_events.result');if(contentHash(record)!==e.payload.sha256)mismatch('hierarchy_events.result');if(e.action==='integration.verified'&&record.execution_id!==null){const execution=get(executions,record.execution_id,'hierarchy_events.execution');if(execution.ticket_id!==record.ticket_id)invalid('hierarchy_events.execution');}}}
  for(const e of p.identity_events!)principal(e.actor_id,'identity_events.actor_id');
  for(const h of p.idempotency_history!){principal(h.principal_id,'idempotency_history.principal_id');get(workspaces,h.source_workspace_id,'idempotency_history.workspace');if(h.session_id!==null)get(sessions,h.session_id,'idempotency_history.session');}
- validateDerivedCollections(p,id=>principal(id).kind);
+ validateDerivedCollections(p,id=>principal(id).kind,resolveClaim);
  return {projects,tickets,nodes,sessions,principals,sourceWorkspaceId};
 }
