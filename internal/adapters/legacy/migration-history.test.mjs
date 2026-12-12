@@ -52,6 +52,32 @@ test('missing or contradictory evidence never supplies a session', () => {
   }
 });
 
+test('explicit bindings require consistent identities and allow later participants', () => {
+  const p = example(), first = p.hierarchy_events[0];
+  const other = {...p.sessions[0],id:randomUUID(),agent_id:randomUUID()};
+  p.sessions.push(other);
+  const project = () => derivedAssignments(p, () => 'agent', historicalClaims);
+  first.payload.target_session_id = other.id;
+  assert.throws(project,/CHECKSUM_MISMATCH/);
+  first.payload.target_session_id = p.sessions[0].id;
+  first.payload.session_id = other.id;
+  assert.throws(project,/CHECKSUM_MISMATCH/);
+  first.payload.session_id = null;
+  const second = structuredClone(first);
+  second.sequence++;
+  second.actor_id = second.payload.actor_id = other.agent_id;
+  second.payload.source = 'session';
+  second.payload.target_session_id = second.payload.session_id = other.id;
+  p.principals.push({id:other.agent_id,kind:'agent'});
+  p.hierarchy_events.push(second);
+  assert.equal(project()[1].session_id,other.id);
+  other.project_id = randomUUID();
+  assert.throws(project,/CHECKSUM_MISMATCH/);
+  other.project_id = first.project_id;
+  other.agent_id = randomUUID();
+  assert.throws(project,/CHECKSUM_MISMATCH/);
+});
+
 test('typed historical payload extensions are scoped to the emitting action', async t => {
   const app = Fastify({ajv:{customOptions:{removeAdditional:false,coerceTypes:false,useDefaults:false}}});
   t.after(() => app.close());
@@ -69,6 +95,9 @@ test('typed historical payload extensions are scoped to the emitting action', as
     assert.equal(r.statusCode,status,action);
   };
   const reorder = {ordered_ids:[randomUUID()],board_column:'todo'};
+  const ids = Array.from({length:5000}, () => randomUUID());
+  await check('Hierarchy','tickets.reordered',{...reorder,ordered_ids:ids},200);
+  await check('Hierarchy','tickets.reordered',{...reorder,ordered_ids:[...ids,randomUUID()]},400);
   const repair = {request_id:randomUUID(),before:randomUUID(),after:null,
     stopped_execution_state:'stopped',source:'user_authorized_maintenance',backup_file:'trial.sqlite'};
   await check('Hierarchy','tickets.reordered',reorder,200);

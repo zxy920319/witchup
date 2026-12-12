@@ -12,17 +12,38 @@ export function historicalClaims(payload) {
     // Multiple runs in this epoch cannot establish a unique claim.
     executions.set(key, executions.has(key) ? null : e);
   }
+  // A later claim can link an additional participant without reassigning
+  // the ticket. Compare the initial binding by sequence, not array order.
+  const first = new Map();
+  for (const event of payload.hierarchy_events) {
+    if (!['ticket.claimed','execution.handed_off','execution.started'].includes(event.action)) continue;
+    const key = event.object_id + '/' + event.payload.assignment_epoch;
+    first.set(key,Math.min(first.get(key) ?? Infinity,event.sequence));
+  }
   return event => {
     const detail = event.payload;
-    if (event.action !== 'ticket.claimed' || detail.source !== 'owner' ||
+    const owner = detail.source === 'owner';
+    if (event.action !== 'ticket.claimed' || (!owner && detail.source !== 'session') ||
         event.actor_id !== detail.actor_id ||
-        (principals.size > 0 && principals.get(event.actor_id) !== 'owner') ||
-        detail.target_session_id != null || detail.session_id != null ||
+        (principals.size > 0 && principals.get(event.actor_id) !== (owner ? 'owner' : 'agent')) ||
         !Number.isSafeInteger(detail.assignment_epoch)) return;
     const t = tickets.get(event.object_id);
-    const e = executions.get(event.object_id + '/' + detail.assignment_epoch);
+    if (!t || t.project_id !== event.project_id || detail.assignment_epoch > t.assignment_epoch) return;
+    const key = event.object_id + '/' + detail.assignment_epoch;
+    const explicit = detail.target_session_id ?? detail.session_id;
+    if (explicit != null) {
+      const session = sessions.get(explicit);
+      if (!session || session.project_id !== t.project_id ||
+          (detail.session_id != null && detail.session_id !== explicit) ||
+          (!owner && event.actor_id !== session.agent_id)) return;
+      if (first.get(key) === event.sequence && t.assignment_epoch === detail.assignment_epoch &&
+          (t.session_id !== explicit || t.assignee?.kind !== 'agent' || t.assignee.id !== session.agent_id)) return;
+      return explicit;
+    }
+    if (!owner || first.get(key) !== event.sequence) return;
+    const e = executions.get(key);
     const s = sessions.get(e?.session_id);
-    if (!t || !e || !s || t.project_id !== event.project_id || s.project_id !== t.project_id ||
+    if (!e || !s || s.project_id !== t.project_id ||
         t.assignment_epoch !== detail.assignment_epoch || t.session_id !== s.id ||
         t.assignee?.kind !== 'agent' || t.assignee.id !== s.agent_id || e.actor_id !== s.agent_id ||
         !(Date.parse(e.started_at) >= Date.parse(event.created_at))) return;
@@ -54,7 +75,7 @@ export function migrationSchemas(base) {
   extend(hierarchy,{
     'tickets.reordered':{
       board_column:schemas.ExportTicket.properties.board_column,
-      ordered_ids:{type:'array',items:uuid,uniqueItems:true}
+      ordered_ids:{type:'array',maxItems:5000,items:uuid,uniqueItems:true}
     },
     'maintenance.stale_execution_pointer_repaired':{
       request_id:uuid, before:uuid, after:{type:'null'},

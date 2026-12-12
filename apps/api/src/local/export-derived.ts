@@ -12,7 +12,7 @@ export function derivedAssignments(p:ExportPayload,kind:(id:string)=>string,reso
  for(const event of p.hierarchy_events!){let assignee:any,sessionId:string|null=null;const detail=event.payload;
   if(event.action==='execution.handed_off'){assignee=detail.new_assignee;sessionId=detail.new_session_id;}
   else if(event.action==='execution.stopped'&&detail.clear_assignee)assignee=null;
-  else if(event.action==='ticket.claimed'){const session=sessions.get(detail.target_session_id??detail.session_id??resolve?.(event));if(!session)throw new CommandError(422,'CHECKSUM_MISMATCH');assignee={kind:'agent',id:session.agent_id};sessionId=session.id;}
+  else if(event.action==='ticket.claimed'){const session=sessions.get(resolve ? resolve(event) : detail.target_session_id??detail.session_id);if(!session)throw new CommandError(422,'CHECKSUM_MISMATCH');assignee={kind:'agent',id:session.agent_id};sessionId=session.id;}
   else if(event.action==='execution.started'){const e=executions.get(detail.execution_id);if(!e)throw new CommandError(422,'CHECKSUM_MISMATCH');assignee={kind:kind(e.actor_id),id:e.actor_id};sessionId=e.session_id;}
   else continue;
   const hash=contentHash({project_id:event.project_id,sequence:event.sequence}),id=hash.slice(0,8)+'-'+hash.slice(8,12)+'-8'+hash.slice(13,16)+'-a'+hash.slice(17,20)+'-'+hash.slice(20,32);
