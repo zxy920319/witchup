@@ -1,4 +1,5 @@
 // Input must be an offline SQLite backup, never the running service's database.
+import {containsCredential} from '../../internal/adapters/legacy/credential-scan.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {migrations} from '../../apps/api/src/local/store.ts';
@@ -51,6 +52,7 @@ try {
     console.error(JSON.stringify({orphans}));
     process.exitCode = 1;
   } else {
+    if (containsCredential(payload)) throw new Error('credential');
     await validateExportImages(images);
     validateImportGraph(payload);
     process.stdout.write(JSON.stringify(exportBundle(payload,new Date().toISOString())));
@@ -59,6 +61,6 @@ try {
   // Never print source data, paths or driver diagnostics.
   const field = error.details?.field;
   const relation = typeof field === 'string' && /^[a-z_.]{1,80}$/.test(field) ? field : undefined;
-  console.error(JSON.stringify({error:'Invalid SQLite backup, orphan or checksum failure',relation}));
+  console.error(JSON.stringify({error:error.message === 'credential' ? 'Credential material rejected' : 'Invalid SQLite backup, orphan or checksum failure',relation}));
   process.exitCode = 1;
 }
