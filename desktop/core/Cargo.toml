@@ -1,0 +1,25 @@
+[package]
+name = "witchup-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+witchup-file-worker = { path = "../file-worker" }
+rusqlite = { version = "0.37", features = ["bundled","backup"] }
+flate2 = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Storage_FileSystem","Win32_System_IO","Win32_System_Ioctl","Win32_System_SystemServices","Win32_Security_Cryptography","Win32_System_WindowsProgramming","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "fault"
+harness = false
+
+[[test]]
+name = "round"
+harness = false

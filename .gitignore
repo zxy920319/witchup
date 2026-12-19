@@ -10,3 +10,4 @@ node_modules/
 target/
 dist/
 *.log
+/desktop/shell/gen/

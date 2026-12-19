@@ -1,0 +1,26 @@
+{
+  "name": "witchup-desktop-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.94.0",
+    "@tauri-apps/api": "^2",
+    "pinia": "^3",
+    "vue": "^3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6",
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^31.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9",
+    "vite": "^7",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3"
+  }
+}

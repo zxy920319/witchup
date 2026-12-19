@@ -1,0 +1,11 @@
+{
+  "productName": "Witchup",
+  "version": "0.1.0",
+  "identifier": "app.witchup.desktop.preview",
+  "build": { "frontendDist": "../ui/dist" },
+  "app": {
+    "windows": [{ "title":"Witchup", "width":1140, "height":760, "minWidth":840, "minHeight":570 }],
+    "security": { "csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'" }
+  },
+  "bundle": { "active":false,"icon":["icons/icon.ico"] }
+}

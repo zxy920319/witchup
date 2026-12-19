@@ -1,0 +1,278 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f7f6fa;
+  color: #211a30;
+  font:
+    15px/1.5 Aptos,
+    "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+}
+button,
+input {
+  font: inherit;
+}
+button,
+.brand,
+small,
+.alert,
+.notice,
+.tools,
+.search,
+.name,
+label,
+footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button {
+  border: 0;
+  cursor: pointer;
+  border-radius: 9px;
+  padding: 10px 15px;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+}
+button:hover {
+  background: #eee7fb;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid #855bdb;
+  outline-offset: 3px;
+}
+svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+aside {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 200px;
+  background: #211834;
+  padding: 26px 15px;
+  color: #f7f2ff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.brand {
+  font-size: 23px;
+  font-weight: 740;
+  margin: 0 10px 26px;
+}
+.brand svg {
+  height: 34px;
+  width: 34px;
+  background: #6142b8;
+  border-radius: 9px;
+}
+aside p,
+small {
+  color: #c3b9d7;
+  padding: 0 14px;
+  font-size: 13px;
+}
+aside p {
+  margin-bottom: 5px;
+}
+aside button:hover,
+aside .selected {
+  background: #453260;
+}
+small {
+  margin-top: auto;
+}
+main {
+  margin-left: 200px;
+  padding: 36px clamp(22px, 4vw, 62px);
+  max-width: 1550px;
+}
+header,
+.stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+h1 {
+  font-size: 30px;
+  letter-spacing: -0.03em;
+  margin: 0 0 4px;
+}
+h2 {
+  font-size: 18px;
+  margin: 0;
+}
+span,
+.meta,
+footer {
+  font-size: 14px;
+  color: #625a73;
+}
+.primary {
+  background: #6142b8;
+  color: white;
+}
+.primary:hover {
+  background: #4a2d96;
+}
+.outline {
+  border: 1px solid #ded9e9;
+}
+.alert,
+.notice {
+  padding: 14px;
+  border-radius: 9px;
+  margin-bottom: 16px;
+  background: #fff0df;
+  color: #854619;
+}
+.notice {
+  background: #eee7fb;
+  color: #4a2d96;
+}
+input,
+progress {
+  accent-color: #6142b8;
+}
+label {
+  flex-wrap: wrap;
+  font-size: 14px;
+  margin-bottom: 18px;
+}
+label input {
+  height: 16px;
+  width: 16px;
+  margin: 0;
+}
+.stats,
+section {
+  background: white;
+  border: 1px solid #ded9e9;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.stats {
+  margin-bottom: 12px;
+  padding: 20px 0;
+}
+.stats > div {
+  flex: 1;
+  padding: 0 22px;
+}
+.stats > div + div {
+  border-left: 1px solid #ded9e9;
+}
+strong {
+  display: block;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.meta {
+  margin: 12px 0 20px;
+}
+section .meta {
+  padding-left: 20px;
+}
+.tools {
+  justify-content: space-between;
+  padding: 18px 22px;
+}
+.search {
+  border: 1px solid #ded9e9;
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: #625a73;
+}
+.search input {
+  border: none;
+  width: 170px;
+  font-size: 14px;
+}
+.empty {
+  min-height: 320px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 30px;
+}
+.empty svg {
+  color: #6142b8;
+  width: 50px;
+  height: 50px;
+  stroke-width: 1.35;
+  margin-bottom: 10px;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+th,
+td {
+  text-align: right;
+  border-bottom: 1px solid #eeeaf5;
+  padding: 12px;
+  white-space: nowrap;
+}
+th {
+  background: #faf9fc;
+  color: #625a73;
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+  padding-left: 22px;
+}
+th:last-child,
+td:last-child {
+  padding-right: 22px;
+}
+.name {
+  max-width: clamp(150px, 33vw, 600px);
+}
+.name span {
+  color: #211a30;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.name svg {
+  color: #6142b8;
+}
+footer {
+  justify-content: flex-end;
+  padding: 6px 12px;
+}
+@media (max-width: 1000px) {
+  aside {
+    width: 165px;
+  }
+  .brand {
+    font-size: 19px;
+    margin-left: 4px;
+  }
+  main {
+    margin-left: 165px;
+    padding: 26px 18px;
+  }
+  .name {
+    max-width: 200px;
+  }
+  label span {
+    width: 100%;
+  }
+}
